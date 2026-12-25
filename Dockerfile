@@ -11,6 +11,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+RUN SECRET_KEY=build-only DJANGO_SETTINGS_MODULE=core.settings.production python manage.py collectstatic --noinput
 
 EXPOSE 8000
 CMD ["gunicorn", "core.wsgi:application", "--bind", "0.0.0.0:8000"]

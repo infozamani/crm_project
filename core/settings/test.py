@@ -19,4 +19,6 @@ CACHES = {
 CELERY_TASK_ALWAYS_EAGER = True
 CELERY_TASK_EAGER_PROPAGATES = True
 
+STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
+
 PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']

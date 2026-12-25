@@ -10,7 +10,8 @@ from django.contrib.auth.models import Group, Permission
 from django.core.management.base import BaseCommand
 from django.db.models import Q
 
-from apps.users.models import Role
+from apps.users.models import Role, User
+from apps.users.signals import sync_role_group
 
 # هر مجوز به‌صورت 'app_label.codename' مشخص می‌شود.
 ROLE_PERMISSIONS = {
@@ -101,3 +102,7 @@ class Command(BaseCommand):
 
             status = 'ایجاد شد' if created else 'به‌روزرسانی شد'
             self.stdout.write(self.style.SUCCESS(f'گروه «{group.name}» {status} ({group.permissions.count()} مجوز).'))
+
+        # کاربرانی که از قبل ساخته شده‌اند هم عضو گروه نقش خود شوند
+        for user in User.objects.all():
+            sync_role_group(user)

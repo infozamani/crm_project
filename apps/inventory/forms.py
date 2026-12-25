@@ -30,6 +30,16 @@ class InventoryTransactionForm(BootstrapFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         self._apply_bootstrap()
 
+    def clean(self):
+        data = super().clean()
+        part, quantity = data.get('part'), data.get('quantity')
+        if quantity == 0:
+            self.add_error('quantity', 'تعداد باید بیشتر از صفر باشد.')
+        if (part and quantity and data.get('transaction_type') == InventoryTransaction.TransactionType.OUT
+                and quantity > part.current_stock):
+            self.add_error('quantity', f'موجودی کافی نیست (موجودی فعلی: {part.current_stock}).')
+        return data
+
 
 class TurnoverReportFilterForm(forms.Form):
     date_from = JalaliDateField(required=False, label='از تاریخ')

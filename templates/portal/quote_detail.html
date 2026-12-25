@@ -4,13 +4,18 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-start">
     <h4>پیش‌فاکتور {{ quote.number }}</h4>
-    {% if quote.status == 'sent' %}
-        <span class="badge text-bg-warning fs-6">در انتظار تایید شما</span>
-    {% elif quote.status == 'approved' %}
-        <span class="badge text-bg-success fs-6">تایید شده ✅</span>
-    {% elif quote.status == 'rejected' %}
-        <span class="badge text-bg-danger fs-6">رد شده</span>
-    {% endif %}
+    <div class="text-end">
+        {% if quote.status == 'sent' %}
+            <span class="badge text-bg-warning fs-6">در انتظار تایید شما</span>
+        {% elif quote.status == 'approved' %}
+            <span class="badge text-bg-success fs-6">تایید شده ✅</span>
+        {% elif quote.status == 'rejected' %}
+            <span class="badge text-bg-danger fs-6">رد شده</span>
+        {% endif %}
+        <div class="mt-2">
+            <a href="{% url 'portal:quote_pdf' quote.pk %}" class="btn btn-sm btn-outline-dark">📄 دانلود PDF رسمی</a>
+        </div>
+    </div>
 </div>
 <p class="text-muted">پروژه: {{ quote.opportunity.title }} | اعتبار تا: {{ quote.valid_until|jalali }}</p>
 <table class="table table-bordered bg-white">
@@ -45,4 +50,6 @@
     </div>
 </div>
 {% endif %}
+
+{% include "partials/quote_legal_terms.html" %}
 {% endblock %}

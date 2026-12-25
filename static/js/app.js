@@ -1,21 +1,42 @@
 /* اسکریپت‌های مشترک رابط کاربری: نمایش/مخفی‌کردن رمز عبور + به‌روزرسانی دوره‌ای اعلان‌ها */
 document.addEventListener('DOMContentLoaded', function () {
-    // ۱) افزودن آیکن چشم به تمام ورودی‌های رمز عبور
+    // ۱) افزودن آیکن چشم به تمام ورودی‌های رمز عبور (سمت چپ فیلد).
+    // چون رمزهای عبور معمولاً لاتین/عددی هستند ولی صفحه RTL است، جهت خود
+    // فیلد را صراحتاً LTR می‌کنیم تا نوشتن رمز همیشه از چپ شروع شود و با
+    // آیکنی که سمت چپ ثابت است تداخل/هم‌پوشانی نداشته باشد.
     document.querySelectorAll('input[type="password"]').forEach(function (input) {
         if (input.dataset.eyeAttached) return;
         input.dataset.eyeAttached = '1';
 
         var wrapper = document.createElement('div');
-        wrapper.className = 'position-relative';
+        wrapper.style.position = 'relative';
+        wrapper.style.display = 'block';
+        wrapper.style.width = '100%';
         input.parentNode.insertBefore(wrapper, input);
         wrapper.appendChild(input);
-        input.style.paddingLeft = '2.5rem';
+
+        input.setAttribute('dir', 'ltr');
+        input.style.direction = 'ltr';
+        input.style.textAlign = 'left';
+        input.style.boxSizing = 'border-box';
+        input.style.width = '100%';
+        input.style.paddingLeft = '2.6rem';
 
         var btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'btn btn-sm position-absolute top-50 start-0 translate-middle-y text-muted';
+        btn.style.position = 'absolute';
+        btn.style.top = '50%';
+        btn.style.left = '0.4rem';
+        btn.style.transform = 'translateY(-50%)';
         btn.style.border = 'none';
-        btn.style.background = 'none';
+        btn.style.background = '#fff';
+        btn.style.padding = '0 .3rem';
+        btn.style.margin = '0';
+        btn.style.lineHeight = '1';
+        btn.style.fontSize = '1.05rem';
+        btn.style.color = '#6b7280';
+        btn.style.cursor = 'pointer';
+        btn.style.zIndex = '3';
         btn.innerHTML = '👁';
         btn.setAttribute('aria-label', 'نمایش/مخفی‌کردن رمز عبور');
         btn.addEventListener('click', function () {

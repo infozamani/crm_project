@@ -27,6 +27,9 @@ services:
     ports:
       - "8000:8000"
     env_file: .env
+    environment:
+      DATABASE_URL: postgres://crm_user:crm_pass@db:5432/crm_db
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       - db
       - redis
@@ -37,6 +40,9 @@ services:
     volumes:
       - .:/app
     env_file: .env
+    environment:
+      DATABASE_URL: postgres://crm_user:crm_pass@db:5432/crm_db
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       - db
       - redis

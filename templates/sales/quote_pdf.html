@@ -1,0 +1,88 @@
+{% load jalali_tags %}
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+    {% load static %}
+<style>
+    @font-face {
+        font-family: 'Vazirmatn';
+        src: url('{% static "fonts/Vazirmatn-Regular.ttf" %}');
+    }
+    @font-face {
+        font-family: 'Vazirmatn';
+        font-weight: bold;
+        src: url('{% static "fonts/Vazirmatn-Bold.ttf" %}');
+    }
+    body { font-family: 'Vazirmatn', Helvetica, Arial, sans-serif; }
+    body { font-family: Helvetica, Arial, sans-serif; font-size: 11px; direction: rtl; color: #1f2937; }
+    h2 { text-align: center; margin-bottom: 2px; }
+    .subtitle { text-align: center; color: #555; margin-bottom: 18px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border: 1px solid #999; padding: 6px; text-align: right; }
+    th { background-color: #eee; }
+    .meta-table td { border: none; padding: 3px 6px; }
+    .total-row { font-weight: bold; background-color: #f5f5f5; }
+    .legal-box { margin-top: 22px; border: 1px solid #ccc; border-right: 4px solid #15532D; padding: 12px 16px; background: #fbfbf9; }
+    .legal-title { font-weight: bold; font-size: 13px; margin-bottom: 8px; }
+    .legal-box ol { margin: 0; padding-right: 18px; }
+    .legal-box li { margin-bottom: 6px; line-height: 1.7; }
+    .disclaimer { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #ccc; font-size: 9px; color: #888; font-style: italic; }
+</style>
+</head>
+<body>
+    <h2>پیش‌فاکتور شماره {{ quote.number }}</h2>
+    <p class="subtitle">تاریخ صدور: {{ quote.created_at|jalali }} &nbsp;|&nbsp; تاریخ اعتبار: {{ quote.valid_until|jalali }}</p>
+
+    <table class="meta-table">
+        <tr>
+            <td><strong>مشتری:</strong> {{ quote.opportunity.customer.name }}</td>
+            <td><strong>کد ملی/اقتصادی:</strong> {{ quote.opportunity.customer.national_or_economic_id }}</td>
+        </tr>
+        <tr>
+            <td><strong>تلفن:</strong> {{ quote.opportunity.customer.phone_number }}</td>
+            <td><strong>پروژه/فرصت:</strong> {{ quote.opportunity.title }}</td>
+        </tr>
+    </table>
+
+    <table>
+        <thead>
+            <tr><th>شرح</th><th>تعداد</th><th>قیمت واحد (ریال)</th><th>جمع (ریال)</th></tr>
+        </thead>
+        <tbody>
+        {% for item in quote.items.all %}
+            <tr>
+                <td>{{ item.description }}</td>
+                <td>{{ item.quantity }}</td>
+                <td>{{ item.unit_price|floatformat:0 }}</td>
+                <td>{{ item.line_total|floatformat:0 }}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="4">آیتمی ثبت نشده است.</td></tr>
+        {% endfor %}
+        </tbody>
+        <tfoot>
+            <tr><td colspan="3">جمع جزء</td><td>{{ quote.subtotal|floatformat:0 }}</td></tr>
+            <tr><td colspan="3">تخفیف ({{ quote.discount_percent }}٪)</td><td>{{ quote.discount_amount|floatformat:0 }}</td></tr>
+            <tr><td colspan="3">مالیات بر ارزش افزوده ({{ quote.tax_percent }}٪)</td><td>{{ quote.tax_amount|floatformat:0 }}</td></tr>
+            <tr class="total-row"><td colspan="3">مبلغ نهایی قابل پرداخت</td><td>{{ quote.total_amount|floatformat:0 }} ریال</td></tr>
+        </tfoot>
+    </table>
+
+    <div class="legal-box">
+        <div class="legal-title">شرایط و ضوابط این پیش‌فاکتور</div>
+        <ol>
+            <li>این سند «پیش‌فاکتور» است و به‌تنهایی رسمیت فاکتور فروش رسمی را ندارد؛ صرفاً برای اطلاع خریدار از برآورد اقلام، مبلغ و شرایط معامله صادر شده است.</li>
+            <li>اعتبار این پیش‌فاکتور تا تاریخ {{ quote.valid_until|jalali }} است؛ پس از این تاریخ، قیمت‌ها و شرایط مندرج قابل تغییر خواهد بود.</li>
+            <li>قیمت‌های فوق بر اساس نرخ اقلام/قطعات در تاریخ صدور محاسبه شده و در صورت نوسان محسوس بازار پیش از تایید نهایی خریدار، قابل بازبینی است.</li>
+            <li>تایید این پیش‌فاکتور توسط خریدار (کتبی، حضوری، یا الکترونیکی از طریق پرتال مشتری) به‌منزله پذیرش اقلام، مبلغ و شرایط مندرج بوده و مقدمه تنظیم قرارداد رسمی خواهد بود.</li>
+            <li>هرگونه تغییر در اقلام یا مشخصات فنی پس از تایید، مستلزم صدور پیش‌فاکتور اصلاحی جدید است.</li>
+        </ol>
+        <div class="disclaimer">
+            این متن یک قالب عمومی برای تسهیل تنظیم اسناد تجاری است و جایگزین مشاوره حقوقی تخصصی نیست؛
+            توصیه می‌شود پیش از استناد رسمی، توسط کارشناس حقوقی شرکت بررسی شود.
+        </div>
+    </div>
+</body>
+</html>

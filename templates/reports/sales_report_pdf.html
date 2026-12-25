@@ -1,52 +1,129 @@
+<!-- templates/reports/sales_report_pdf.html -->
 <!DOCTYPE html>
 {% load jalali_tags %}
-<html>
+<html lang="fa" dir="rtl">
 <head>
-<meta charset="UTF-8">
-<style>
-    body { font-family: Helvetica, Arial, sans-serif; font-size: 11px; direction: rtl; }
-    h2 { text-align: center; }
-    table { width: 100%; border-collapse: collapse; margin-top: 15px; }
-    th, td { border: 1px solid #999; padding: 5px; text-align: right; }
-    th { background-color: #eee; }
-    .meta { text-align: center; color: #555; margin-bottom: 10px; }
-    .total-row { font-weight: bold; background-color: #f5f5f5; }
-</style>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>گزارش فروش</title>
+    <style>
+        @font-face {
+            font-family: 'Vazirmatn';
+            src: url('{{ STATIC_URL }}fonts/Vazirmatn-Regular.ttf');
+            font-weight: normal;
+        }
+        @font-face {
+            font-family: 'Vazirmatn';
+            src: url('{{ STATIC_URL }}fonts/Vazirmatn-Bold.ttf');
+            font-weight: bold;
+        }
+        body {
+            font-family: 'Vazirmatn', 'Vazir', Tahoma, sans-serif;
+            font-size: 10pt;
+            line-height: 1.6;
+            direction: rtl;
+            color: #1f2937;
+        }
+        .header {
+            text-align: center;
+            font-size: 18pt;
+            font-weight: bold;
+            color: #15532d;
+            margin-bottom: 10px;
+            border-bottom: 3px solid #15532d;
+            padding-bottom: 10px;
+        }
+        .sub-header {
+            text-align: center;
+            font-size: 10pt;
+            color: #666;
+            margin-bottom: 15px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 10px 0;
+            font-size: 9pt;
+        }
+        th {
+            background-color: #15532d;
+            color: white;
+            padding: 8px 6px;
+            text-align: center;
+            font-weight: bold;
+        }
+        td {
+            border: 1px solid #ddd;
+            padding: 6px;
+            text-align: center;
+        }
+        tr:nth-child(even) {
+            background-color: #f9f9f9;
+        }
+        .total-row {
+            background-color: #d5e8d4 !important;
+            font-weight: bold;
+        }
+        .footer {
+            text-align: center;
+            font-size: 8pt;
+            color: #999;
+            margin-top: 20px;
+            border-top: 1px solid #ddd;
+            padding-top: 10px;
+        }
+    </style>
 </head>
 <body>
-    <h2>گزارش خلاصه فروش و قراردادها</h2>
-    <p class="meta">تاریخ تولید گزارش: {{ generated_at|jalali_dt }}</p>
+    <div class="header">
+        📊 گزارش خلاصه فروش و قراردادها
+    </div>
+    
+    <div class="sub-header">
+        تاریخ تولید گزارش: {{ generated_at }}
+    </div>
+
     <table>
         <thead>
             <tr>
-                <th>مشتری</th>
-                <th>نوع قرارداد</th>
-                <th>تاریخ امضا</th>
-                <th>مبلغ کل (ریال)</th>
-                <th>پیش‌پرداخت (ریال)</th>
-                <th>وضعیت</th>
+                <th style="width:5%;">ردیف</th>
+                <th style="width:20%;">مشتری</th>
+                <th style="width:15%;">نوع قرارداد</th>
+                <th style="width:12%;">تاریخ امضا</th>
+                <th style="width:18%;">مبلغ کل (ریال)</th>
+                <th style="width:18%;">پیش‌پرداخت (ریال)</th>
+                <th style="width:12%;">وضعیت</th>
             </tr>
         </thead>
         <tbody>
-        {% for c in contracts %}
+            {% for contract in contracts %}
             <tr>
-                <td>{{ c.customer }}</td>
-                <td>{{ c.get_contract_type_display }}</td>
-                <td>{{ c.signed_date|jalali }}</td>
-                <td>{{ c.total_amount|floatformat:0 }}</td>
-                <td>{{ c.down_payment|floatformat:0 }}</td>
-                <td>{{ c.get_status_display }}</td>
+                <td>{{ contract.row }}</td>
+                <td>{{ contract.customer }}</td>
+                <td>{{ contract.type }}</td>
+                <td>{{ contract.date }}</td>
+                <td>{{ contract.amount }}</td>
+                <td>{{ contract.down_payment }}</td>
+                <td>{{ contract.status }}</td>
             </tr>
-        {% empty %}
-            <tr><td colspan="6">قراردادی یافت نشد.</td></tr>
-        {% endfor %}
+            {% empty %}
+            <tr>
+                <td colspan="7" style="text-align:center;">هیچ قراردادی یافت نشد</td>
+            </tr>
+            {% endfor %}
         </tbody>
         <tfoot>
             <tr class="total-row">
-                <td colspan="3">جمع کل</td>
-                <td colspan="3">{{ total|floatformat:0 }} ریال</td>
+                <td colspan="4" style="text-align:left;">جمع کل</td>
+                <td>{{ total_amount }}</td>
+                <td colspan="2"></td>
             </tr>
         </tfoot>
     </table>
+
+    <div class="footer">
+        این گزارش به صورت خودکار توسط سامانه CRM تولید شده است.<br>
+        تعداد قراردادها: {{ contracts|length }}
+    </div>
 </body>
 </html>

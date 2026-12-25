@@ -1,5 +1,6 @@
 from django import forms
 
+from apps.core_utils.access import sees_all_sales
 from apps.core_utils.fields import JalaliDateTimeField
 
 from .models import Customer, SalesOpportunity, Interaction
@@ -26,8 +27,11 @@ class SalesOpportunityForm(forms.ModelForm):
         model = SalesOpportunity
         fields = ['customer', 'title', 'machine_model', 'estimated_budget', 'status', 'owner']
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
+        # فقط مدیر می‌تواند کارشناس مسئول را تعیین/عوض کند
+        if user is not None and not sees_all_sales(user):
+            del self.fields['owner']
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
 

@@ -1,0 +1,1518 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..5a8d808
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,9 @@
++.git
++.env
++.venv
++venv
++__pycache__
++*.sqlite3
++media
++logs
++staticfiles
+diff --git a/.env.example b/.env.example
+index 2947f3b..69edf7a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,6 +1,7 @@
+ DEBUG=True
+ SECRET_KEY=change-me-to-a-random-secret-key
+ DJANGO_SETTINGS_MODULE=core.settings.local
+-DATABASE_URL=postgres://crm_user:crm_pass@localhost:5432/crm_db
++# برای Postgres این خط را فعال کنید (خالی = SQLite)
++# DATABASE_URL=postgres://crm_user:crm_pass@localhost:5432/crm_db
+ REDIS_URL=redis://localhost:6379/0
+ ALLOWED_HOSTS=127.0.0.1,localhost
+diff --git a/Dockerfile b/Dockerfile
+index b3f58cf..7027935 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -11,6 +11,7 @@ COPY requirements.txt .
+ RUN pip install --no-cache-dir -r requirements.txt
+ 
+ COPY . .
++RUN SECRET_KEY=build-only DJANGO_SETTINGS_MODULE=core.settings.production python manage.py collectstatic --noinput
+ 
+ EXPOSE 8000
+ CMD ["gunicorn", "core.wsgi:application", "--bind", "0.0.0.0:8000"]
+diff --git a/apps/chat/views.py b/apps/chat/views.py
+index a2f732b..eb73a74 100644
+--- a/apps/chat/views.py
++++ b/apps/chat/views.py
+@@ -1,7 +1,7 @@
+ from django.contrib.auth import get_user_model
+ from django.contrib.auth.mixins import LoginRequiredMixin
+ from django.db.models import Q
+-from django.http import JsonResponse
++from django.http import Http404, JsonResponse
+ from django.shortcuts import get_object_or_404, redirect
+ from django.views import View
+ from django.views.generic import ListView, DetailView
+@@ -69,7 +69,10 @@ class StartConversationView(LoginRequiredMixin, View):
+ 
+     def post(self, request):
+         other_id = request.POST.get('user')
+-        other = get_object_or_404(User, pk=other_id)
++        if not (other_id or '').isdigit():
++            raise Http404
++        staff = User.objects.filter(is_active=True).exclude(pk=request.user.pk).exclude(role='customer')
++        other = get_object_or_404(staff, pk=other_id)
+         conversation = Conversation.objects.filter(participants=request.user).filter(participants=other).first()
+         if not conversation:
+             conversation = Conversation.objects.create()
+diff --git a/apps/core_utils/access.py b/apps/core_utils/access.py
+new file mode 100644
+index 0000000..58d1b89
+--- /dev/null
++++ b/apps/core_utils/access.py
+@@ -0,0 +1,17 @@
++"""قواعد سطح رکورد: چه کسی همه رکوردها را می‌بیند و چه کسی فقط رکوردهای خودش."""
++
++
++def sees_all_sales(user):
++    return user.is_ceo or user.is_sales_manager
++
++
++def is_limited_technician(user):
++    """تکنسینی که فقط باید کارهای محول‌شده به خودش را ببیند."""
++    return user.is_technician and not user.is_superuser
++
++
++def technician_requests(user, queryset, prefix=''):
++    """محدودکردن queryset به درخواست‌های تعمیرِ تخصیص‌یافته به تکنسین."""
++    if not is_limited_technician(user):
++        return queryset
++    return queryset.filter(**{f'{prefix}assignments__technician__user': user}).distinct()
+diff --git a/apps/core_utils/export.py b/apps/core_utils/export.py
+new file mode 100644
+index 0000000..82fa9dd
+--- /dev/null
++++ b/apps/core_utils/export.py
+@@ -0,0 +1,4 @@
++def safe_cell(value):
++    """خنثی‌کردن تزریق فرمول در خروجی CSV/Excel."""
++    text = str(value)
++    return f"'{text}" if text.startswith(('=', '+', '-', '@', '\t', '\r')) else text
+diff --git a/apps/core_utils/jalali.py b/apps/core_utils/jalali.py
+index 9ea23ab..a4df203 100644
+--- a/apps/core_utils/jalali.py
++++ b/apps/core_utils/jalali.py
+@@ -6,6 +6,7 @@
+ import datetime
+ 
+ import jdatetime
++from django.utils import timezone
+ 
+ WEEKDAY_NAMES_FA = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه']
+ 
+@@ -15,6 +16,8 @@ def to_jalali_str(value, with_time=False):
+     if value is None or value == '':
+         return ''
+     if isinstance(value, datetime.datetime):
++        if timezone.is_aware(value):
++            value = timezone.localtime(value)  # نمایش به وقت تهران، نه UTC
+         jd = jdatetime.datetime.fromgregorian(datetime=value)
+         base = jd.strftime('%Y/%m/%d')
+         return f'{base} - {jd.strftime("%H:%M")}' if with_time else base
+diff --git a/apps/core_utils/test_security.py b/apps/core_utils/test_security.py
+new file mode 100644
+index 0000000..0c87d93
+--- /dev/null
++++ b/apps/core_utils/test_security.py
+@@ -0,0 +1,97 @@
++"""تست‌های کنترل دسترسی و قواعد کسب‌وکار."""
++from datetime import date
++
++from django.test import TestCase
++from django.urls import reverse
++
++from apps.customers.models import Customer, SalesOpportunity
++from apps.inventory.models import InventoryTransaction, Part, PartRequest
++from apps.sales.models import Contract, Quote
++from apps.users.models import Role, User
++from apps.users.management.commands.setup_groups import Command
++from apps.workshop.models import ServiceRequest, TaskAssignment, Technician
++
++
++class SecurityTests(TestCase):
++    def setUp(self):
++        self.users = {r: User.objects.create_user(username=r, password='x', role=r) for r in Role.values}
++        Command().handle()
++        self.customer = Customer.objects.create(name='</script><b>x', national_or_economic_id='1234567890',
++                                                phone_number='1')
++        self.customer.portal_user = self.users[Role.CUSTOMER]
++        self.customer.save()
++        self.opp = SalesOpportunity.objects.create(
++            customer=self.customer, title='t', machine_model='m', estimated_budget=1,
++            owner=self.users[Role.SALES_MANAGER])
++        self.contract = Contract.objects.create(
++            customer=self.customer, contract_type='cash', signed_date=date.today(), total_amount=100)
++        self.tech = Technician.objects.create(user=self.users[Role.TECHNICIAN], specialty='s')
++        self.sr = ServiceRequest.objects.create(customer=self.customer, machine_identifier='A', fault_type='f')
++
++    def as_role(self, role):
++        self.client.force_login(self.users[role])
++        return self.client
++
++    def test_anonymous_cannot_download_inventory_report(self):
++        self.assertEqual(self.client.get(reverse('inventory:turnover_report_csv')).status_code, 302)
++
++    def test_technician_cannot_see_or_delete_financial_data(self):
++        c = self.as_role(Role.TECHNICIAN)
++        for url in [reverse('reports:sales_report_csv'), reverse('sales:contract_list'),
++                    reverse('customers:customer_list')]:
++            self.assertEqual(c.get(url).status_code, 403, url)
++        self.assertEqual(c.post(reverse('sales:contract_delete', args=[self.contract.pk])).status_code, 403)
++        self.assertEqual(c.post(reverse('workshop:technician_create'), {}).status_code, 403)
++
++    def test_technician_sees_only_assigned_requests(self):
++        url = reverse('workshop:service_request_detail', args=[self.sr.pk])
++        c = self.as_role(Role.TECHNICIAN)
++        self.assertEqual(c.get(url).status_code, 404)
++        TaskAssignment.objects.create(service_request=self.sr, technician=self.tech, start_date=date.today())
++        self.assertEqual(c.get(url).status_code, 200)
++
++    def test_sales_rep_cannot_open_others_opportunity(self):
++        url = reverse('customers:opportunity_detail', args=[self.opp.pk])
++        self.assertEqual(self.as_role(Role.SALES_REP).get(url).status_code, 404)
++
++    def test_no_stock_means_no_fulfill(self):
++        part = Part.objects.create(name='p', code='c', unit_price=1)
++        request = PartRequest.objects.create(part=part, quantity_requested=5)
++        self.as_role(Role.STOREKEEPER).post(reverse('inventory:part_request_fulfill', args=[request.pk]))
++        self.assertFalse(InventoryTransaction.objects.exists())
++
++    def test_draft_quote_hidden_and_expired_not_approvable(self):
++        quote = Quote.objects.create(opportunity=self.opp, valid_until=date(2020, 1, 1))
++        c = self.as_role(Role.CUSTOMER)
++        self.assertEqual(c.get(reverse('portal:quote_detail', args=[quote.pk])).status_code, 404)
++        Quote.objects.filter(pk=quote.pk).update(status=Quote.Status.SENT)
++        c.post(reverse('portal:quote_respond', args=[quote.pk]), {'decision': 'approve'})
++        quote.refresh_from_db()
++        self.assertEqual(quote.status, Quote.Status.SENT)
++
++    def test_role_change_moves_group(self):
++        user = self.users[Role.SALES_REP]
++        user.role = Role.ACCOUNTANT
++        user.save()
++        self.assertEqual([g.name for g in user.groups.all()], [Role.ACCOUNTANT.label])
++
++    def test_no_page_crashes_for_any_role(self):
++        from django.urls import URLPattern, get_resolver
++        quote = Quote.objects.create(opportunity=self.opp, valid_until=date.today())
++        part = Part.objects.create(name='p', code='c', unit_price=1)
++        pks = {'customers': self.customer.pk, 'opportunity': self.opp.pk, 'quote': quote.pk,
++               'contract': self.contract.pk, 'service_request': self.sr.pk, 'part': part.pk}
++        for ns in ['reports', 'users', 'customers', 'sales', 'workshop', 'inventory', 'portal',
++                   'notifications', 'chat']:
++            _, resolver = get_resolver().namespace_dict[ns]
++            for p in resolver.url_patterns:
++                if not isinstance(p, URLPattern) or p.name in ('logout',):
++                    continue
++                kwargs = {}
++                for name in p.pattern.converters:
++                    key = next((k for k in pks if p.name.startswith(k.rstrip('s'))), 'customers')
++                    kwargs[name] = pks.get(name.replace('_pk', ''), pks[key])
++                url = reverse(f'{ns}:{p.name}', kwargs=kwargs)
++                for role in Role.values:
++                    with self.subTest(url=url, role=role):
++                        self.assertLess(self.as_role(role).get(url).status_code, 500)
+diff --git a/apps/customers/forms.py b/apps/customers/forms.py
+index 916878b..d9df18b 100644
+--- a/apps/customers/forms.py
++++ b/apps/customers/forms.py
+@@ -1,5 +1,6 @@
+ from django import forms
+ 
++from apps.core_utils.access import sees_all_sales
+ from apps.core_utils.fields import JalaliDateTimeField
+ 
+ from .models import Customer, SalesOpportunity, Interaction
+@@ -26,8 +27,11 @@ class SalesOpportunityForm(forms.ModelForm):
+         model = SalesOpportunity
+         fields = ['customer', 'title', 'machine_model', 'estimated_budget', 'status', 'owner']
+ 
+-    def __init__(self, *args, **kwargs):
++    def __init__(self, *args, user=None, **kwargs):
+         super().__init__(*args, **kwargs)
++        # فقط مدیر می‌تواند کارشناس مسئول را تعیین/عوض کند
++        if user is not None and not sees_all_sales(user):
++            del self.fields['owner']
+         for field in self.fields.values():
+             field.widget.attrs.setdefault('class', 'form-control')
+ 
+diff --git a/apps/customers/views.py b/apps/customers/views.py
+index e27e917..0766e2e 100644
+--- a/apps/customers/views.py
++++ b/apps/customers/views.py
+@@ -1,19 +1,27 @@
+ from django.contrib import messages
+ from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+-from django.db.models import Q
++from django.db.models import Q, ProtectedError
+ from django.shortcuts import get_object_or_404, redirect
+ from django.urls import reverse_lazy
+ from django.utils.crypto import get_random_string
+ from django.views import View
+ from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
+ 
++from apps.core_utils.access import sees_all_sales
+ from apps.users.models import Role, User
+ 
+ from .forms import CustomerForm, SalesOpportunityForm, InteractionForm
+ from .models import Customer, SalesOpportunity, Interaction
+ 
+ 
+-class CustomerListView(LoginRequiredMixin, ListView):
++def own_opportunities(user):
++    """کارشناس فروش فقط به فرصت‌های خودش دسترسی دارد (لیست، جزئیات، ویرایش، تعامل)."""
++    qs = SalesOpportunity.objects.all()
++    return qs if sees_all_sales(user) else qs.filter(owner=user)
++
++
++class CustomerListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'customers.view_customer'
+     model = Customer
+     template_name = 'customers/customer_list.html'
+     context_object_name = 'customers'
+@@ -34,7 +42,8 @@ class CustomerListView(LoginRequiredMixin, ListView):
+         return qs
+ 
+ 
+-class CustomerDetailView(LoginRequiredMixin, DetailView):
++class CustomerDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'customers.view_customer'
+     model = Customer
+     template_name = 'customers/customer_detail.html'
+     context_object_name = 'customer'
+@@ -74,11 +83,17 @@ class CustomerDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView
+     permission_required = 'customers.delete_customer'
+ 
+     def form_valid(self, form):
++        try:
++            response = super().form_valid(form)
++        except ProtectedError:
++            messages.error(self.request, 'این مشتری قرارداد یا درخواست تعمیر دارد و قابل حذف نیست.')
++            return redirect(self.object.get_absolute_url())
+         messages.success(self.request, 'مشتری حذف شد.')
+-        return super().form_valid(form)
++        return response
+ 
+ 
+-class OpportunityListView(LoginRequiredMixin, ListView):
++class OpportunityListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'customers.view_salesopportunity'
+     model = SalesOpportunity
+     template_name = 'customers/opportunity_list.html'
+     context_object_name = 'opportunities'
+@@ -93,7 +108,7 @@ class OpportunityListView(LoginRequiredMixin, ListView):
+ 
+         # کارشناس فروش فقط فرصت‌های خودش را می‌بیند، مگر آنکه مدیر/مدیرعامل باشد
+         user = self.request.user
+-        if not (user.is_superuser or user.is_ceo or user.is_sales_manager):
++        if not sees_all_sales(user):
+             qs = qs.filter(owner=user)
+ 
+         if status:
+@@ -113,22 +128,30 @@ class OpportunityListView(LoginRequiredMixin, ListView):
+         return ctx
+ 
+ 
+-class OpportunityDetailView(LoginRequiredMixin, DetailView):
++class OpportunityDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'customers.view_salesopportunity'
+     model = SalesOpportunity
+     template_name = 'customers/opportunity_detail.html'
+     context_object_name = 'opportunity'
+ 
++    def get_queryset(self):
++        return own_opportunities(self.request.user)
++
+     def get_context_data(self, **kwargs):
+         ctx = super().get_context_data(**kwargs)
+         ctx['interaction_form'] = InteractionForm()
+         return ctx
+ 
+ 
+-class OpportunityCreateView(LoginRequiredMixin, CreateView):
++class OpportunityCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
++    permission_required = 'customers.add_salesopportunity'
+     model = SalesOpportunity
+     form_class = SalesOpportunityForm
+     template_name = 'customers/opportunity_form.html'
+ 
++    def get_form_kwargs(self):
++        return {**super().get_form_kwargs(), 'user': self.request.user}
++
+     def form_valid(self, form):
+         if not form.instance.owner_id:
+             form.instance.owner = self.request.user
+@@ -136,23 +159,32 @@ class OpportunityCreateView(LoginRequiredMixin, CreateView):
+         return super().form_valid(form)
+ 
+ 
+-class OpportunityUpdateView(LoginRequiredMixin, UpdateView):
++class OpportunityUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
++    permission_required = 'customers.change_salesopportunity'
+     model = SalesOpportunity
+     form_class = SalesOpportunityForm
+     template_name = 'customers/opportunity_form.html'
+ 
++    def get_queryset(self):
++        return own_opportunities(self.request.user)
++
++    def get_form_kwargs(self):
++        return {**super().get_form_kwargs(), 'user': self.request.user}
++
+     def form_valid(self, form):
+         messages.success(self.request, 'فرصت فروش به‌روزرسانی شد.')
+         return super().form_valid(form)
+ 
+ 
+-class InteractionCreateView(LoginRequiredMixin, CreateView):
++class InteractionCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
++    permission_required = 'customers.add_interaction'
+     model = Interaction
+     form_class = InteractionForm
+     template_name = 'customers/interaction_form.html'
+ 
+     def form_valid(self, form):
+-        form.instance.opportunity_id = self.kwargs['opportunity_pk']
++        form.instance.opportunity = get_object_or_404(
++            own_opportunities(self.request.user), pk=self.kwargs['opportunity_pk'])
+         form.instance.created_by = self.request.user
+         messages.success(self.request, 'تعامل جدید ثبت شد.')
+         return super().form_valid(form)
+diff --git a/apps/inventory/forms.py b/apps/inventory/forms.py
+index 809f21a..03bbc86 100644
+--- a/apps/inventory/forms.py
++++ b/apps/inventory/forms.py
+@@ -30,6 +30,16 @@ class InventoryTransactionForm(BootstrapFormMixin, forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         self._apply_bootstrap()
+ 
++    def clean(self):
++        data = super().clean()
++        part, quantity = data.get('part'), data.get('quantity')
++        if quantity == 0:
++            self.add_error('quantity', 'تعداد باید بیشتر از صفر باشد.')
++        if (part and quantity and data.get('transaction_type') == InventoryTransaction.TransactionType.OUT
++                and quantity > part.current_stock):
++            self.add_error('quantity', f'موجودی کافی نیست (موجودی فعلی: {part.current_stock}).')
++        return data
++
+ 
+ class TurnoverReportFilterForm(forms.Form):
+     date_from = JalaliDateField(required=False, label='از تاریخ')
+diff --git a/apps/inventory/signals.py b/apps/inventory/signals.py
+index 5d9a6f8..7f0eaf6 100644
+--- a/apps/inventory/signals.py
++++ b/apps/inventory/signals.py
+@@ -5,6 +5,7 @@
+ """
+ import logging
+ 
++from django.db import transaction
+ from django.db.models.signals import post_save
+ from django.dispatch import receiver
+ 
+@@ -20,5 +21,6 @@ def check_low_stock(sender, instance, created, **kwargs):
+     part = instance.part
+     if part.is_below_minimum:
+         from .tasks import notify_low_stock
+-        notify_low_stock.delay(part.id)
++        # پس از commit و بدون شکستن درخواست در صورت قطع بودن Redis
++        transaction.on_commit(lambda: notify_low_stock.delay(part.id), robust=True)
+         logger.info('موجودی قطعه %s کمتر از حداقل شد.', part.code)
+diff --git a/apps/inventory/tests.py b/apps/inventory/tests.py
+index 659c4fe..9b788e9 100644
+--- a/apps/inventory/tests.py
++++ b/apps/inventory/tests.py
+@@ -71,7 +71,7 @@ class PartRequestWorkflowTests(TestCase):
+         stock_before = self.part.current_stock
+         client = Client()
+         client.login(username='store_pr', password='pass12345')
+-        resp = client.get(f'/inventory/part-requests/{pr.pk}/fulfill/')
++        resp = client.post(f'/inventory/part-requests/{pr.pk}/fulfill/')
+         self.assertEqual(resp.status_code, 302)
+ 
+         pr.refresh_from_db()
+@@ -84,5 +84,5 @@ class PartRequestWorkflowTests(TestCase):
+         pr = PartRequest.objects.create(part=self.part, quantity_requested=1, requested_by=self.tech_user)
+         client = Client()
+         client.login(username='tech_pr', password='pass12345')
+-        resp = client.get(f'/inventory/part-requests/{pr.pk}/fulfill/')
++        resp = client.post(f'/inventory/part-requests/{pr.pk}/fulfill/')
+         self.assertEqual(resp.status_code, 403)
+diff --git a/apps/inventory/views.py b/apps/inventory/views.py
+index 62035f9..3a181c4 100644
+--- a/apps/inventory/views.py
++++ b/apps/inventory/views.py
+@@ -1,23 +1,28 @@
+ import csv
+ 
+ from django.contrib import messages
+-from django.contrib.auth.decorators import login_required
++from django.contrib.auth.decorators import login_required, permission_required
+ from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+ from django.db import transaction
+ from django.db.models import Sum, Q
+-from django.http import HttpResponse
++from django.http import Http404, HttpResponse
+ from django.shortcuts import get_object_or_404, redirect
+ from django.urls import reverse_lazy
++from django.views.decorators.http import require_POST
+ from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView, FormView, View
+ 
++from apps.core_utils.access import is_limited_technician
++from apps.core_utils.export import safe_cell
+ from apps.notifications.utils import notify_role, notify_user
+ from apps.users.models import Role
++from apps.workshop.models import TaskAssignment
+ 
+ from .forms import PartForm, InventoryTransactionForm, TurnoverReportFilterForm, PartRequestForm
+ from .models import Part, InventoryTransaction, PartRequest
+ 
+ 
+-class PartListView(LoginRequiredMixin, ListView):
++class PartListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'inventory.view_part'
+     model = Part
+     template_name = 'inventory/part_list.html'
+     context_object_name = 'parts'
+@@ -36,7 +41,8 @@ class PartListView(LoginRequiredMixin, ListView):
+         return qs
+ 
+ 
+-class PartDetailView(LoginRequiredMixin, DetailView):
++class PartDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'inventory.view_part'
+     model = Part
+     template_name = 'inventory/part_detail.html'
+     context_object_name = 'part'
+@@ -75,7 +81,8 @@ class PartDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
+         return super().form_valid(form)
+ 
+ 
+-class TransactionListView(LoginRequiredMixin, ListView):
++class TransactionListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'inventory.view_inventorytransaction'
+     model = InventoryTransaction
+     template_name = 'inventory/transaction_list.html'
+     context_object_name = 'transactions'
+@@ -118,8 +125,9 @@ class TransactionCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateV
+         return response
+ 
+ 
+-class TurnoverReportView(LoginRequiredMixin, FormView):
++class TurnoverReportView(LoginRequiredMixin, PermissionRequiredMixin, FormView):
+     """گزارش گردش کالا در بازه زمانی دلخواه."""
++    permission_required = 'inventory.view_inventorytransaction'
+     template_name = 'inventory/turnover_report.html'
+     form_class = TurnoverReportFilterForm
+ 
+@@ -153,16 +161,19 @@ class TurnoverReportView(LoginRequiredMixin, FormView):
+     def export_csv(self, request):
+         form = self.form_class(request.GET or None)
+         context = self.get_report_context(form)
+-        response = HttpResponse(content_type='text/csv')
++        response = HttpResponse(content_type='text/csv; charset=utf-8')
++        response.write('\ufeff')  # برای نمایش درست فارسی در Excel
+         response['Content-Disposition'] = 'attachment; filename="turnover_report.csv"'
+         writer = csv.writer(response)
+         writer.writerow(['قطعه', 'کد', 'مجموع ورود', 'مجموع خروج', 'خالص گردش'])
+         for row in context['summary']:
+-            writer.writerow([row['part__name'], row['part__code'], row['total_in'] or 0,
++            writer.writerow([safe_cell(row['part__name']), safe_cell(row['part__code']), row['total_in'] or 0,
+                               row['total_out'] or 0, row['net_change']])
+         return response
+ 
+ 
++@login_required
++@permission_required('inventory.view_inventorytransaction', raise_exception=True)
+ def turnover_report_csv(request):
+     view = TurnoverReportView()
+     return view.export_csv(request)
+@@ -190,7 +201,12 @@ class PartRequestCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateV
+         form.instance.requested_by = self.request.user
+         task_assignment_pk = self.request.POST.get('task_assignment') or self.request.GET.get('task_assignment')
+         if task_assignment_pk:
+-            form.instance.task_assignment_id = task_assignment_pk
++            assignments = TaskAssignment.objects.all()
++            if is_limited_technician(self.request.user):
++                assignments = assignments.filter(technician__user=self.request.user)
++            if not task_assignment_pk.isdigit():
++                raise Http404
++            form.instance.task_assignment = get_object_or_404(assignments, pk=task_assignment_pk)
+         response = super().form_valid(form)
+         notify_role(
+             Role.STOREKEEPER,
+@@ -227,6 +243,7 @@ class PartRequestListView(LoginRequiredMixin, PermissionRequiredMixin, ListView)
+ 
+ 
+ @login_required
++@require_POST
+ @transaction.atomic
+ def fulfill_part_request(request, pk):
+     """
+@@ -236,7 +253,13 @@ def fulfill_part_request(request, pk):
+     if not request.user.has_perm('inventory.change_partrequest'):
+         from django.core.exceptions import PermissionDenied
+         raise PermissionDenied
+-    part_request = get_object_or_404(PartRequest, pk=pk, status=PartRequest.Status.PENDING)
++    part_request = get_object_or_404(PartRequest.objects.select_for_update(), pk=pk, status=PartRequest.Status.PENDING)
++
++    # قفل روی قطعه تا دو خروج هم‌زمان موجودی را منفی نکنند
++    part = Part.objects.select_for_update().get(pk=part_request.part_id)
++    if part_request.quantity_requested > part.current_stock:
++        messages.error(request, f'موجودی کافی نیست (موجودی فعلی: {part.current_stock}).')
++        return redirect('inventory:part_request_list')
+ 
+     txn = InventoryTransaction.objects.create(
+         part=part_request.part,
+@@ -256,11 +279,13 @@ def fulfill_part_request(request, pk):
+ 
+ 
+ @login_required
++@require_POST
++@transaction.atomic
+ def reject_part_request(request, pk):
+     if not request.user.has_perm('inventory.change_partrequest'):
+         from django.core.exceptions import PermissionDenied
+         raise PermissionDenied
+-    part_request = get_object_or_404(PartRequest, pk=pk, status=PartRequest.Status.PENDING)
++    part_request = get_object_or_404(PartRequest.objects.select_for_update(), pk=pk, status=PartRequest.Status.PENDING)
+     part_request.status = PartRequest.Status.REJECTED
+     part_request.save()
+     notify_user(part_request.requested_by,
+diff --git a/apps/notifications/views.py b/apps/notifications/views.py
+index 59c5ad6..c89bbc0 100644
+--- a/apps/notifications/views.py
++++ b/apps/notifications/views.py
+@@ -1,6 +1,7 @@
+ from django.contrib.auth.mixins import LoginRequiredMixin
+ from django.http import JsonResponse
+ from django.shortcuts import get_object_or_404, redirect
++from django.utils.http import url_has_allowed_host_and_scheme
+ from django.views import View
+ from django.views.generic import ListView
+ 
+@@ -31,7 +32,11 @@ class NotificationReadRedirectView(LoginRequiredMixin, View):
+ class MarkAllReadView(LoginRequiredMixin, View):
+     def post(self, request):
+         Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+-        return redirect(request.META.get('HTTP_REFERER', 'reports:dashboard'))
++        referer = request.META.get('HTTP_REFERER')
++        if referer and url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()},
++                                                       require_https=request.is_secure()):
++            return redirect(referer)
++        return redirect('reports:dashboard')
+ 
+ 
+ class NotificationBellPartialView(LoginRequiredMixin, View):
+diff --git a/apps/portal/views.py b/apps/portal/views.py
+index 9425a27..3529746 100644
+--- a/apps/portal/views.py
++++ b/apps/portal/views.py
+@@ -32,7 +32,7 @@ class PortalDashboardView(CustomerRequiredMixin, TemplateView):
+         ).order_by('-received_at')[:5]
+         ctx['recent_quotes'] = Quote.objects.filter(
+             opportunity__customer=customer
+-        ).order_by('-created_at')[:5]
++        ).exclude(status=Quote.Status.DRAFT).order_by('-created_at')[:5]
+         ctx['active_contracts'] = Contract.objects.filter(
+             customer=customer, status=Contract.Status.ACTIVE
+         )
+@@ -43,7 +43,7 @@ class PortalDashboardView(CustomerRequiredMixin, TemplateView):
+             opportunity__customer=customer, status=Quote.Status.SENT
+         )
+         ctx['pending_contracts'] = Contract.objects.filter(
+-            customer=customer, is_confirmed_by_customer=False
++            customer=customer, is_confirmed_by_customer=False, status=Contract.Status.ACTIVE
+         )
+         return ctx
+ 
+@@ -147,7 +147,8 @@ class PortalQuoteListView(CustomerRequiredMixin, ListView):
+ 
+     def get_queryset(self):
+         customer = self.request.user.customer_record
+-        return Quote.objects.filter(opportunity__customer=customer).select_related('opportunity').order_by('-created_at')
++        return Quote.objects.filter(opportunity__customer=customer).exclude(
++            status=Quote.Status.DRAFT).select_related('opportunity').order_by('-created_at')
+ 
+ 
+ class PortalQuoteDetailView(CustomerRequiredMixin, DetailView):
+@@ -159,17 +160,24 @@ class PortalQuoteDetailView(CustomerRequiredMixin, DetailView):
+ 
+     def get_queryset(self):
+         customer = self.request.user.customer_record
+-        return Quote.objects.filter(opportunity__customer=customer)
++        return Quote.objects.filter(opportunity__customer=customer).exclude(status=Quote.Status.DRAFT)
+ 
+ 
+ class PortalQuoteRespondView(CustomerRequiredMixin, View):
+     """تایید یا رد پیش‌فاکتور توسط مشتری؛ در هر دو حالت به کارشناس/مدیر فروش اعلان می‌رود."""
+ 
++    @transaction.atomic
+     def post(self, request, pk):
+         quote = get_object_or_404(
+-            Quote, pk=pk, opportunity__customer=request.user.customer_record, status=Quote.Status.SENT
++            Quote.objects.select_for_update(),
++            pk=pk, opportunity__customer=request.user.customer_record, status=Quote.Status.SENT
+         )
+         decision = request.POST.get('decision')
++        if decision not in ('approve', 'reject'):
++            return redirect(quote.get_portal_absolute_url())
++        if decision == 'approve' and quote.is_expired:
++            messages.error(request, 'اعتبار این پیش‌فاکتور تمام شده است؛ با کارشناس فروش تماس بگیرید.')
++            return redirect(quote.get_portal_absolute_url())
+         quote.customer_responded_at = timezone.now()
+         if decision == 'approve':
+             quote.status = Quote.Status.APPROVED
+@@ -217,7 +225,7 @@ class PortalContractConfirmView(CustomerRequiredMixin, View):
+ 
+     def post(self, request, pk):
+         contract = get_object_or_404(Contract, pk=pk, customer=request.user.customer_record)
+-        if not contract.is_confirmed_by_customer:
++        if contract.status == Contract.Status.ACTIVE and not contract.is_confirmed_by_customer:
+             contract.is_confirmed_by_customer = True
+             contract.confirmed_at = timezone.now()
+             contract.save(update_fields=['is_confirmed_by_customer', 'confirmed_at'])
+diff --git a/apps/reports/views.py b/apps/reports/views.py
+index cff04fa..efef5e8 100644
+--- a/apps/reports/views.py
++++ b/apps/reports/views.py
+@@ -1,15 +1,17 @@
+ import csv
+ import io
++import json
+ from datetime import date, timedelta
+ 
+ import jdatetime
+-from django.contrib.auth.mixins import LoginRequiredMixin
++from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
+ from django.db.models import Sum, Count, Avg
+ from django.http import HttpResponse
+ from django.template.loader import render_to_string
+ from django.utils import timezone
+ from django.views.generic import TemplateView, View
+ 
++from apps.core_utils.export import safe_cell
+ from apps.customers.models import SalesOpportunity
+ from apps.sales.models import Contract
+ from apps.workshop.models import ServiceRequest, RepairLog, CostEstimate
+@@ -19,6 +21,12 @@ MONTH_LABELS_FA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر',
+                     'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
+ 
+ 
++def _js_json(value):
++    """JSON امن برای درج داخل تگ <script> (جلوگیری از XSS)."""
++    text = json.dumps(value, ensure_ascii=False)
++    return text.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
++
++
+ def _current_jalali_year_gregorian_range():
+     """بازه تاریخ میلادی متناظر با سال شمسی جاری (برای فیلتر کوئری‌ها)."""
+     jy = jdatetime.date.today().year
+@@ -143,12 +151,16 @@ class DashboardView(LoginRequiredMixin, TemplateView):
+             'workshop': user.has_perm('workshop.view_servicerequest'),
+             'inventory': user.has_perm('inventory.view_inventorytransaction') or user.is_storekeeper,
+             'my_tasks': user.is_technician,
++            'contracts': user.has_perm('sales.view_contract'),
+             'exports': user.has_perm('sales.view_contract'),
+         }
+         ctx['widgets'] = widgets
+ 
+         if widgets['sales']:
+             ctx.update(_build_sales_widgets(user))
++            if not user.has_perm('sales.view_contract'):
++                for key in ('yearly_contract_total', 'monthly_sales_values', 'active_contracts_count'):
++                    ctx[key] = [] if key == 'monthly_sales_values' else None
+         if widgets['workshop']:
+             ctx.update(_build_workshop_widgets(user))
+         if widgets['inventory']:
+@@ -156,17 +168,17 @@ class DashboardView(LoginRequiredMixin, TemplateView):
+         if widgets['my_tasks']:
+             ctx.update(_build_my_tasks_widget(user))
+ 
+-        import json
+         for key in ('monthly_sales_labels', 'monthly_sales_values', 'repair_status_labels',
+                     'repair_status_values', 'top_technicians_labels', 'top_technicians_values',
+                     'parts_consumption_labels', 'parts_consumption_values'):
+             if key in ctx:
+-                ctx[f'{key}_json'] = json.dumps(ctx[key], ensure_ascii=False)
++                ctx[f'{key}_json'] = _js_json(ctx[key])
+         return ctx
+ 
+ 
+-class SalesReportPdfView(LoginRequiredMixin, View):
++class SalesReportPdfView(LoginRequiredMixin, PermissionRequiredMixin, View):
+     """خروجی PDF از گزارش خلاصه فروش و قراردادها با xhtml2pdf."""
++    permission_required = 'sales.view_contract'
+ 
+     def get(self, request, *args, **kwargs):
+         from xhtml2pdf import pisa
+@@ -186,8 +198,9 @@ class SalesReportPdfView(LoginRequiredMixin, View):
+         return response
+ 
+ 
+-class SalesReportExcelView(LoginRequiredMixin, View):
++class SalesReportExcelView(LoginRequiredMixin, PermissionRequiredMixin, View):
+     """خروجی Excel از گزارش خلاصه فروش و قراردادها با openpyxl."""
++    permission_required = 'sales.view_contract'
+ 
+     def get(self, request, *args, **kwargs):
+         from openpyxl import Workbook
+@@ -204,7 +217,7 @@ class SalesReportExcelView(LoginRequiredMixin, View):
+         contracts = Contract.objects.select_related('customer').order_by('-signed_date')
+         for c in contracts:
+             ws.append([
+-                str(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
++                safe_cell(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
+                 float(c.total_amount), float(c.down_payment), c.get_status_display(),
+             ])
+ 
+@@ -223,15 +236,17 @@ class SalesReportExcelView(LoginRequiredMixin, View):
+         return response
+ 
+ 
+-class SalesReportCsvView(LoginRequiredMixin, View):
++class SalesReportCsvView(LoginRequiredMixin, PermissionRequiredMixin, View):
+     """خروجی CSV از گزارش خلاصه فروش و قراردادها."""
++    permission_required = 'sales.view_contract'
+ 
+     def get(self, request, *args, **kwargs):
+-        response = HttpResponse(content_type='text/csv')
++        response = HttpResponse(content_type='text/csv; charset=utf-8')
++        response.write('\ufeff')
+         response['Content-Disposition'] = f'attachment; filename="sales_report_{date.today()}.csv"'
+         writer = csv.writer(response)
+         writer.writerow(['مشتری', 'نوع قرارداد', 'تاریخ امضا', 'مبلغ کل', 'پیش‌پرداخت', 'وضعیت'])
+         for c in Contract.objects.select_related('customer').order_by('-signed_date'):
+-            writer.writerow([str(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
++            writer.writerow([safe_cell(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
+                               c.total_amount, c.down_payment, c.get_status_display()])
+         return response
+diff --git a/apps/sales/migrations/0004_alter_quote_discount_percent_alter_quote_tax_percent_and_more.py b/apps/sales/migrations/0004_alter_quote_discount_percent_alter_quote_tax_percent_and_more.py
+new file mode 100644
+index 0000000..ad0cd76
+--- /dev/null
++++ b/apps/sales/migrations/0004_alter_quote_discount_percent_alter_quote_tax_percent_and_more.py
+@@ -0,0 +1,35 @@
++# Generated by Django 5.0.6 on 2026-12-25 09:54
++
++import django.core.validators
++from decimal import Decimal
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('sales', '0003_contract_confirmed_at_and_more'),
++    ]
++
++    operations = [
++        migrations.AlterField(
++            model_name='quote',
++            name='discount_percent',
++            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=5, validators=[django.core.validators.MinValueValidator(0), django.core.validators.MaxValueValidator(100)], verbose_name='درصد تخفیف'),
++        ),
++        migrations.AlterField(
++            model_name='quote',
++            name='tax_percent',
++            field=models.DecimalField(decimal_places=2, default=Decimal('9'), max_digits=5, validators=[django.core.validators.MinValueValidator(0), django.core.validators.MaxValueValidator(100)], verbose_name='درصد مالیات'),
++        ),
++        migrations.AlterField(
++            model_name='quoteitem',
++            name='quantity',
++            field=models.DecimalField(decimal_places=2, default=Decimal('1'), max_digits=10, validators=[django.core.validators.MinValueValidator(Decimal('0.01'))], verbose_name='تعداد'),
++        ),
++        migrations.AlterField(
++            model_name='quoteitem',
++            name='unit_price',
++            field=models.DecimalField(decimal_places=0, max_digits=16, validators=[django.core.validators.MinValueValidator(0)], verbose_name='قیمت واحد (ریال)'),
++        ),
++    ]
+diff --git a/apps/sales/models.py b/apps/sales/models.py
+index 8c0e4ce..a6959d0 100644
+--- a/apps/sales/models.py
++++ b/apps/sales/models.py
+@@ -1,20 +1,15 @@
+ from decimal import Decimal
++from uuid import uuid4
+ 
+ from django.conf import settings
+-from django.db import models
++from django.core.validators import MaxValueValidator, MinValueValidator
++from django.db import models, transaction
+ from django.urls import reverse
+ from django.utils import timezone
+ 
+ from apps.customers.models import Customer, SalesOpportunity
+ 
+ 
+-def generate_quote_number():
+-    """تولید شماره سریال خودکار پیش‌فاکتور بر اساس آخرین رکورد."""
+-    last = Quote.objects.order_by('id').last()
+-    next_id = (last.id + 1) if last else 1
+-    return f'Q-{timezone.now().year}-{next_id:05d}'
+-
+-
+ class Quote(models.Model):
+     """پیش‌فاکتور مرتبط با یک فرصت فروش."""
+ 
+@@ -28,9 +23,11 @@ class Quote(models.Model):
+     opportunity = models.ForeignKey(SalesOpportunity, on_delete=models.CASCADE, related_name='quotes',
+                                      verbose_name='فرصت فروش')
+     valid_until = models.DateField(verbose_name='تاریخ اعتبار')
+-    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0'),
++    discount_percent = models.DecimalField(max_digits=5, decimal_places=2,
++        validators=[MinValueValidator(0), MaxValueValidator(100)], default=Decimal('0'),
+                                             verbose_name='درصد تخفیف')
+-    tax_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('9'),
++    tax_percent = models.DecimalField(max_digits=5, decimal_places=2,
++        validators=[MinValueValidator(0), MaxValueValidator(100)], default=Decimal('9'),
+                                        verbose_name='درصد مالیات')
+     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, verbose_name='وضعیت')
+     sent_at = models.DateTimeField(null=True, blank=True, verbose_name='تاریخ ارسال به مشتری')
+@@ -48,9 +45,14 @@ class Quote(models.Model):
+         return self.number
+ 
+     def save(self, *args, **kwargs):
+-        if not self.number:
+-            self.number = generate_quote_number()
+-        super().save(*args, **kwargs)
++        if self.number:
++            return super().save(*args, **kwargs)
++        # شماره از روی pk ساخته می‌شود تا دو ثبت هم‌زمان شماره تکراری نگیرند
++        with transaction.atomic():
++            self.number = f'tmp-{uuid4().hex[:24]}'
++            super().save(*args, **kwargs)
++            self.number = f'Q-{timezone.localdate().year}-{self.pk:05d}'
++            super().save(update_fields=['number'])
+ 
+     def get_absolute_url(self):
+         return reverse('sales:quote_detail', args=[self.pk])
+@@ -80,7 +82,7 @@ class Quote(models.Model):
+ 
+     @property
+     def is_expired(self) -> bool:
+-        return self.valid_until < timezone.now().date()
++        return self.valid_until < timezone.localdate()
+ 
+ 
+ class QuoteItem(models.Model):
+@@ -88,8 +90,9 @@ class QuoteItem(models.Model):
+ 
+     quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name='items', verbose_name='پیش‌فاکتور')
+     description = models.CharField(max_length=255, verbose_name='شرح')
+-    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('1'), verbose_name='تعداد')
+-    unit_price = models.DecimalField(max_digits=16, decimal_places=0, verbose_name='قیمت واحد (ریال)')
++    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('1'),
++                                    validators=[MinValueValidator(Decimal('0.01'))], verbose_name='تعداد')
++    unit_price = models.DecimalField(max_digits=16, decimal_places=0, validators=[MinValueValidator(0)], verbose_name='قیمت واحد (ریال)')
+ 
+     class Meta:
+         verbose_name = 'آیتم پیش‌فاکتور'
+@@ -156,6 +159,12 @@ class Contract(models.Model):
+ 
+     def clean(self):
+         from django.core.exceptions import ValidationError
++        if self.total_amount is None or self.down_payment is None or self.installments_count is None:
++            return  # خطای خود فیلدها نمایش داده می‌شود
++        if not 0 <= self.down_payment <= self.total_amount:
++            raise ValidationError('پیش‌پرداخت باید بین صفر و مبلغ کل باشد.')
++        if self.quote_id and self.customer_id and self.quote.opportunity.customer_id != self.customer_id:
++            raise ValidationError('پیش‌فاکتور انتخاب‌شده متعلق به این مشتری نیست.')
+         if self.contract_type in (self.ContractType.INSTALLMENT, self.ContractType.LEASING):
+             if self.installments_count <= 0:
+                 raise ValidationError('برای قراردادهای اقساطی/لیزینگ باید تعداد اقساط مشخص شود.')
+diff --git a/apps/sales/views.py b/apps/sales/views.py
+index f47aacc..d724af3 100644
+--- a/apps/sales/views.py
++++ b/apps/sales/views.py
+@@ -15,7 +15,8 @@ from .forms import QuoteForm, QuoteItemFormSet, ContractForm, CheckFormSet, Deli
+ from .models import Quote, Contract
+ 
+ 
+-class QuoteListView(LoginRequiredMixin, ListView):
++class QuoteListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'sales.view_quote'
+     model = Quote
+     template_name = 'sales/quote_list.html'
+     context_object_name = 'quotes'
+@@ -29,7 +30,8 @@ class QuoteListView(LoginRequiredMixin, ListView):
+         return qs
+ 
+ 
+-class QuoteDetailView(LoginRequiredMixin, DetailView):
++class QuoteDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'sales.view_quote'
+     model = Quote
+     template_name = 'sales/quote_detail.html'
+     context_object_name = 'quote'
+@@ -45,6 +47,9 @@ class SendQuoteToCustomerView(LoginRequiredMixin, PermissionRequiredMixin, View)
+ 
+     def post(self, request, pk):
+         quote = get_object_or_404(Quote, pk=pk)
++        if quote.status == Quote.Status.APPROVED:
++            messages.error(request, 'این پیش‌فاکتور قبلاً توسط مشتری تایید شده است.')
++            return redirect(quote.get_absolute_url())
+         quote.status = Quote.Status.SENT
+         quote.sent_at = timezone.now()
+         quote.save(update_fields=['status', 'sent_at'])
+@@ -75,6 +80,9 @@ def quote_create_or_update(request, pk=None):
+         from django.core.exceptions import PermissionDenied
+         raise PermissionDenied
+     quote = get_object_or_404(Quote, pk=pk) if pk else None
++    if quote and quote.status == Quote.Status.APPROVED:
++        messages.error(request, 'پیش‌فاکتور تاییدشده توسط مشتری قابل ویرایش نیست.')
++        return redirect(quote.get_absolute_url())
+ 
+     if request.method == 'POST':
+         form = QuoteForm(request.POST, instance=quote)
+@@ -96,7 +104,8 @@ def quote_create_or_update(request, pk=None):
+     return render(request, 'sales/quote_form.html', {'form': form, 'formset': formset, 'quote': quote})
+ 
+ 
+-class QuoteDeleteView(LoginRequiredMixin, DeleteView):
++class QuoteDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
++    permission_required = 'sales.delete_quote'
+     model = Quote
+     template_name = 'sales/quote_confirm_delete.html'
+     success_url = '/sales/quotes/'
+@@ -106,7 +115,8 @@ class QuoteDeleteView(LoginRequiredMixin, DeleteView):
+         return super().form_valid(form)
+ 
+ 
+-class ContractListView(LoginRequiredMixin, ListView):
++class ContractListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'sales.view_contract'
+     model = Contract
+     template_name = 'sales/contract_list.html'
+     context_object_name = 'contracts'
+@@ -129,7 +139,8 @@ class ContractListView(LoginRequiredMixin, ListView):
+         return ctx
+ 
+ 
+-class ContractDetailView(LoginRequiredMixin, DetailView):
++class ContractDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'sales.view_contract'
+     model = Contract
+     template_name = 'sales/contract_detail.html'
+     context_object_name = 'contract'
+@@ -154,7 +165,6 @@ def contract_create_or_update(request, pk=None):
+             contract = form.save(commit=False)
+             if not contract.created_by_id:
+                 contract.created_by = request.user
+-            contract.full_clean()
+             contract.save()
+             check_formset.instance = contract
+             check_formset.save()
+@@ -165,8 +175,8 @@ def contract_create_or_update(request, pk=None):
+         messages.error(request, 'لطفاً خطاهای فرم را بررسی کنید.')
+     else:
+         initial = {}
+-        quote_id = request.GET.get('quote')
+-        if not contract and quote_id:
++        quote_id = request.GET.get('quote', '')
++        if not contract and quote_id.isdigit():
+             from .models import Quote as QuoteModel
+             source_quote = QuoteModel.objects.filter(pk=quote_id).select_related('opportunity__customer').first()
+             if source_quote:
+@@ -187,7 +197,8 @@ def contract_create_or_update(request, pk=None):
+     })
+ 
+ 
+-class ContractDeleteView(LoginRequiredMixin, DeleteView):
++class ContractDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
++    permission_required = 'sales.delete_contract'
+     model = Contract
+     template_name = 'sales/contract_confirm_delete.html'
+     success_url = '/sales/contracts/'
+diff --git a/apps/users/admin.py b/apps/users/admin.py
+index 0f1db05..644d853 100644
+--- a/apps/users/admin.py
++++ b/apps/users/admin.py
+@@ -1,12 +1,21 @@
+ from django.contrib import admin
+ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+ from .models import User
++from .signals import sync_role_group
+ 
+ 
+ @admin.register(User)
+ class UserAdmin(BaseUserAdmin):
+     list_display = ('username', 'first_name', 'last_name', 'role', 'phone_number', 'is_active_employee', 'is_staff')
+     list_filter = ('role', 'is_active_employee', 'is_staff', 'is_superuser')
++    add_fieldsets = BaseUserAdmin.add_fieldsets + (
++        ('نقش', {'fields': ('role',)}),
++    )
++
++    def save_related(self, request, form, formsets, change):
++        super().save_related(request, form, formsets, change)
++        sync_role_group(form.instance)  # فرم ادمین گروه‌ها را بعد از save بازنویسی می‌کند
++
+     fieldsets = BaseUserAdmin.fieldsets + (
+         ('اطلاعات تکمیلی', {'fields': ('role', 'phone_number', 'is_active_employee')}),
+     )
+diff --git a/apps/users/apps.py b/apps/users/apps.py
+index e06def0..6f6e5eb 100644
+--- a/apps/users/apps.py
++++ b/apps/users/apps.py
+@@ -5,3 +5,6 @@ class UsersConfig(AppConfig):
+     default_auto_field = 'django.db.models.BigAutoField'
+     name = 'apps.users'
+     verbose_name = 'کاربران و نقش‌ها'
++
++    def ready(self):
++        from . import signals  # noqa: F401
+diff --git a/apps/users/management/commands/setup_groups.py b/apps/users/management/commands/setup_groups.py
+index 08c06bc..10fd2f8 100644
+--- a/apps/users/management/commands/setup_groups.py
++++ b/apps/users/management/commands/setup_groups.py
+@@ -10,7 +10,8 @@ from django.contrib.auth.models import Group, Permission
+ from django.core.management.base import BaseCommand
+ from django.db.models import Q
+ 
+-from apps.users.models import Role
++from apps.users.models import Role, User
++from apps.users.signals import sync_role_group
+ 
+ # هر مجوز به‌صورت 'app_label.codename' مشخص می‌شود.
+ ROLE_PERMISSIONS = {
+@@ -101,3 +102,7 @@ class Command(BaseCommand):
+ 
+             status = 'ایجاد شد' if created else 'به‌روزرسانی شد'
+             self.stdout.write(self.style.SUCCESS(f'گروه «{group.name}» {status} ({group.permissions.count()} مجوز).'))
++
++        # کاربرانی که از قبل ساخته شده‌اند هم عضو گروه نقش خود شوند
++        for user in User.objects.all():
++            sync_role_group(user)
+diff --git a/apps/users/signals.py b/apps/users/signals.py
+new file mode 100644
+index 0000000..0920de2
+--- /dev/null
++++ b/apps/users/signals.py
+@@ -0,0 +1,20 @@
++"""مجوزها از Group می‌آیند؛ پس با هر تغییر نقش، گروه کاربر هم باید همگام شود."""
++from django.contrib.auth.models import Group
++from django.db.models.signals import post_save
++from django.dispatch import receiver
++
++from .models import Role, User
++
++
++def sync_role_group(user):
++    group, _ = Group.objects.get_or_create(name=Role(user.role).label)
++    old = user.groups.filter(name__in=Role.labels).exclude(pk=group.pk)
++    user.groups.remove(*old)
++    user.groups.add(group)
++
++
++@receiver(post_save, sender=User)
++def on_user_saved(sender, instance, raw=False, update_fields=None, **kwargs):
++    if raw or (update_fields and 'role' not in update_fields):
++        return
++    sync_role_group(instance)
+diff --git a/apps/workshop/tests.py b/apps/workshop/tests.py
+index 4975290..f09212e 100644
+--- a/apps/workshop/tests.py
++++ b/apps/workshop/tests.py
+@@ -59,7 +59,7 @@ class CostEstimateWorkflowTests(TestCase):
+         )
+         client = Client()
+         client.login(username='mgr_test', password='pass12345')
+-        resp = client.get(f'/workshop/estimates/{estimate.pk}/approve/')
++        resp = client.post(f'/workshop/estimates/{estimate.pk}/approve/')
+         self.assertEqual(resp.status_code, 302)
+ 
+         estimate.refresh_from_db()
+@@ -79,7 +79,7 @@ class CostEstimateWorkflowTests(TestCase):
+         )
+         client = Client()
+         client.login(username='tech_test', password='pass12345')
+-        resp = client.get(f'/workshop/estimates/{estimate.pk}/approve/')
++        resp = client.post(f'/workshop/estimates/{estimate.pk}/approve/')
+         self.assertEqual(resp.status_code, 403)
+ 
+ 
+diff --git a/apps/workshop/views.py b/apps/workshop/views.py
+index d0d0e0f..30c92e2 100644
+--- a/apps/workshop/views.py
++++ b/apps/workshop/views.py
+@@ -4,18 +4,21 @@ from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMix
+ from django.db import transaction
+ from django.shortcuts import get_object_or_404, redirect, render
+ from django.utils import timezone
++from django.views.decorators.http import require_POST
+ from datetime import timedelta
+ from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
+ 
++from apps.core_utils.access import is_limited_technician, technician_requests
+ from apps.notifications.utils import notify_role, notify_user
+ from apps.users.models import Role
+ 
+ from .forms import (ServiceRequestForm, ServiceRequestImageFormSet, TechnicianForm,
+                      TaskAssignmentForm, RepairLogForm, FieldServiceForm, CostEstimateForm)
+-from .models import ServiceRequest, Technician, TaskAssignment, FieldService, CostEstimate
++from .models import ServiceRequest, Technician, TaskAssignment, RepairLog, FieldService, CostEstimate
+ 
+ 
+-class ServiceRequestListView(LoginRequiredMixin, ListView):
++class ServiceRequestListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'workshop.view_servicerequest'
+     model = ServiceRequest
+     template_name = 'workshop/service_request_list.html'
+     context_object_name = 'service_requests'
+@@ -26,10 +29,8 @@ class ServiceRequestListView(LoginRequiredMixin, ListView):
+         status = self.request.GET.get('status')
+         q = self.request.GET.get('q')
+ 
+-        user = self.request.user
+         # تکنسین فقط درخواست‌هایی را می‌بیند که به او تخصیص داده شده است
+-        if hasattr(user, 'technician_profile') and not (user.is_superuser or user.is_ceo or user.is_workshop_manager):
+-            qs = qs.filter(assignments__technician=user.technician_profile).distinct()
++        qs = technician_requests(self.request.user, qs)
+ 
+         if status:
+             qs = qs.filter(status=status)
+@@ -43,11 +44,15 @@ class ServiceRequestListView(LoginRequiredMixin, ListView):
+         return ctx
+ 
+ 
+-class ServiceRequestDetailView(LoginRequiredMixin, DetailView):
++class ServiceRequestDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'workshop.view_servicerequest'
+     model = ServiceRequest
+     template_name = 'workshop/service_request_detail.html'
+     context_object_name = 'service_request'
+ 
++    def get_queryset(self):
++        return technician_requests(self.request.user, ServiceRequest.objects.all())
++
+     def get_context_data(self, **kwargs):
+         ctx = super().get_context_data(**kwargs)
+         ctx['assignment_form'] = TaskAssignmentForm()
+@@ -90,7 +95,8 @@ def service_request_create_or_update(request, pk=None):
+     })
+ 
+ 
+-class ServiceRequestDeleteView(LoginRequiredMixin, DeleteView):
++class ServiceRequestDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
++    permission_required = 'workshop.delete_servicerequest'
+     model = ServiceRequest
+     template_name = 'workshop/service_request_confirm_delete.html'
+     success_url = '/workshop/'
+@@ -108,7 +114,7 @@ class TaskAssignmentCreateView(LoginRequiredMixin, PermissionRequiredMixin, Crea
+     permission_required = 'workshop.add_taskassignment'
+ 
+     def form_valid(self, form):
+-        form.instance.service_request_id = self.kwargs['service_request_pk']
++        form.instance.service_request = get_object_or_404(ServiceRequest, pk=self.kwargs['service_request_pk'])
+         response = super().form_valid(form)
+         notify_user(
+             self.object.technician.user,
+@@ -122,19 +128,18 @@ class TaskAssignmentCreateView(LoginRequiredMixin, PermissionRequiredMixin, Crea
+         return self.object.service_request.get_absolute_url()
+ 
+ 
+-class RepairLogCreateView(LoginRequiredMixin, CreateView):
++class RepairLogCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+     """ثبت گزارش روزانه تعمیر توسط تکنسین."""
+-    model = None
++    permission_required = 'workshop.add_repairlog'
++    model = RepairLog
+     form_class = RepairLogForm
+     template_name = 'workshop/repair_log_form.html'
+ 
+-    def dispatch(self, request, *args, **kwargs):
+-        from .models import RepairLog
+-        self.model = RepairLog
+-        return super().dispatch(request, *args, **kwargs)
+-
+     def form_valid(self, form):
+-        form.instance.assignment_id = self.kwargs['assignment_pk']
++        assignments = TaskAssignment.objects.all()
++        if is_limited_technician(self.request.user):
++            assignments = assignments.filter(technician__user=self.request.user)
++        form.instance.assignment = get_object_or_404(assignments, pk=self.kwargs['assignment_pk'])
+         messages.success(self.request, 'گزارش تعمیر ثبت شد.')
+         return super().form_valid(form)
+ 
+@@ -142,13 +147,15 @@ class RepairLogCreateView(LoginRequiredMixin, CreateView):
+         return self.object.assignment.service_request.get_absolute_url()
+ 
+ 
+-class TechnicianListView(LoginRequiredMixin, ListView):
++class TechnicianListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'workshop.view_technician'
+     model = Technician
+     template_name = 'workshop/technician_list.html'
+     context_object_name = 'technicians'
+ 
+ 
+-class TechnicianCreateView(LoginRequiredMixin, CreateView):
++class TechnicianCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
++    permission_required = 'workshop.add_technician'
+     model = Technician
+     form_class = TechnicianForm
+     template_name = 'workshop/technician_form.html'
+@@ -159,17 +166,22 @@ class TechnicianCreateView(LoginRequiredMixin, CreateView):
+         return super().form_valid(form)
+ 
+ 
+-class FieldServiceListView(LoginRequiredMixin, ListView):
++class FieldServiceListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
++    permission_required = 'workshop.view_fieldservice'
+     model = FieldService
+     template_name = 'workshop/field_service_list.html'
+     context_object_name = 'field_services'
+     paginate_by = 20
+ 
+     def get_queryset(self):
+-        return super().get_queryset().select_related('service_request', 'technician')
++        qs = super().get_queryset().select_related('service_request', 'technician__user')
++        if is_limited_technician(self.request.user):
++            qs = qs.filter(technician__user=self.request.user)
++        return qs
+ 
+ 
+-class FieldServiceCreateView(LoginRequiredMixin, CreateView):
++class FieldServiceCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
++    permission_required = 'workshop.add_fieldservice'
+     model = FieldService
+     form_class = FieldServiceForm
+     template_name = 'workshop/field_service_form.html'
+@@ -180,7 +192,8 @@ class FieldServiceCreateView(LoginRequiredMixin, CreateView):
+         return super().form_valid(form)
+ 
+ 
+-class FieldServiceUpdateView(LoginRequiredMixin, UpdateView):
++class FieldServiceUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
++    permission_required = 'workshop.change_fieldservice'
+     model = FieldService
+     form_class = FieldServiceForm
+     template_name = 'workshop/field_service_form.html'
+@@ -203,11 +216,16 @@ class CostEstimateCreateView(LoginRequiredMixin, PermissionRequiredMixin, Create
+ 
+     def get_context_data(self, **kwargs):
+         ctx = super().get_context_data(**kwargs)
+-        ctx['service_request'] = get_object_or_404(ServiceRequest, pk=self.kwargs['service_request_pk'])
++        ctx['service_request'] = self.get_service_request()
+         return ctx
+ 
++    def get_service_request(self):
++        return get_object_or_404(
++            technician_requests(self.request.user, ServiceRequest.objects.all()),
++            pk=self.kwargs['service_request_pk'])
++
+     def form_valid(self, form):
+-        form.instance.service_request_id = self.kwargs['service_request_pk']
++        form.instance.service_request = self.get_service_request()
+         form.instance.created_by = self.request.user
+         response = super().form_valid(form)
+         notify_role(
+@@ -236,13 +254,18 @@ class CostEstimateListView(LoginRequiredMixin, PermissionRequiredMixin, ListView
+         )
+ 
+ 
+-class CostEstimateDetailView(LoginRequiredMixin, DetailView):
++class CostEstimateDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
++    permission_required = 'workshop.view_costestimate'
+     model = CostEstimate
+     template_name = 'workshop/cost_estimate_detail.html'
+     context_object_name = 'estimate'
+ 
++    def get_queryset(self):
++        return technician_requests(self.request.user, CostEstimate.objects.all(), 'service_request__')
++
+ 
+ @login_required
++@require_POST
+ @permission_required('workshop.change_costestimate', raise_exception=True)
+ @transaction.atomic
+ def approve_cost_estimate(request, pk):
+@@ -254,7 +277,7 @@ def approve_cost_estimate(request, pk):
+     from apps.customers.models import SalesOpportunity
+     from apps.sales.models import Quote, QuoteItem
+ 
+-    estimate = get_object_or_404(CostEstimate, pk=pk, status=CostEstimate.Status.SUBMITTED)
++    estimate = get_object_or_404(CostEstimate.objects.select_for_update(), pk=pk, status=CostEstimate.Status.SUBMITTED)
+     service_request = estimate.service_request
+ 
+     opportunity = SalesOpportunity.objects.create(
+@@ -290,9 +313,11 @@ def approve_cost_estimate(request, pk):
+ 
+ 
+ @login_required
++@require_POST
+ @permission_required('workshop.change_costestimate', raise_exception=True)
++@transaction.atomic
+ def reject_cost_estimate(request, pk):
+-    estimate = get_object_or_404(CostEstimate, pk=pk, status=CostEstimate.Status.SUBMITTED)
++    estimate = get_object_or_404(CostEstimate.objects.select_for_update(), pk=pk, status=CostEstimate.Status.SUBMITTED)
+     estimate.status = CostEstimate.Status.REJECTED
+     estimate.reviewed_by = request.user
+     estimate.reviewed_at = timezone.now()
+diff --git a/core/settings/base.py b/core/settings/base.py
+index 9eb8e49..9852c64 100644
+--- a/core/settings/base.py
++++ b/core/settings/base.py
+@@ -77,13 +77,9 @@ TEMPLATES = [
+ WSGI_APPLICATION = 'core.wsgi.application'
+ 
+ # ---- Database ----
+-# DATABASES = {
+-#     'default': env.db('DATABASE_URL', default='postgres://crm_user:crm_pass@localhost:5432/crm_db')
+-# }
++# بدون DATABASE_URL از SQLite استفاده می‌شود؛ در Docker/پروداکشن مقدار Postgres را بدهید.
+ DATABASES = {
+-   "default": {
+-       "ENGINE": "django.db.backends.sqlite3",
+-       "NAME": BASE_DIR / "db.sqlite3",}
++    'default': env.db('DATABASE_URL', default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}")
+ }
+ # ---- Custom user model ----
+ AUTH_USER_MODEL = 'users.User'
+diff --git a/core/settings/production.py b/core/settings/production.py
+index 367cc6a..422a4e2 100644
+--- a/core/settings/production.py
++++ b/core/settings/production.py
+@@ -2,6 +2,9 @@ from .base import *  # noqa
+ 
+ DEBUG = False
+ 
++# در پروداکشن کلید پیش‌فرض مجاز نیست؛ نبودن SECRET_KEY باید خطا بدهد
++SECRET_KEY = env('SECRET_KEY')  # noqa: F405
++
+ SECURE_SSL_REDIRECT = True
+ SESSION_COOKIE_SECURE = True
+ CSRF_COOKIE_SECURE = True
+diff --git a/core/settings/test.py b/core/settings/test.py
+index 0b17b10..759e5c8 100644
+--- a/core/settings/test.py
++++ b/core/settings/test.py
+@@ -19,4 +19,6 @@ CACHES = {
+ CELERY_TASK_ALWAYS_EAGER = True
+ CELERY_TASK_EAGER_PROPAGATES = True
+ 
++STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
++
+ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 8dbb138..45ddd18 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -27,6 +27,9 @@ services:
+     ports:
+       - "8000:8000"
+     env_file: .env
++    environment:
++      DATABASE_URL: postgres://crm_user:crm_pass@db:5432/crm_db
++      REDIS_URL: redis://redis:6379/0
+     depends_on:
+       - db
+       - redis
+@@ -37,6 +40,9 @@ services:
+     volumes:
+       - .:/app
+     env_file: .env
++    environment:
++      DATABASE_URL: postgres://crm_user:crm_pass@db:5432/crm_db
++      REDIS_URL: redis://redis:6379/0
+     depends_on:
+       - db
+       - redis
+diff --git a/requirements.txt b/requirements.txt
+index 898c3d90f90d753265d6f76b8bc95ad5ab5bece3..eb0aefea0c31547ae70311d8fd0d1a5a8a3e8fe9 100644
+GIT binary patch
+literal 1195
+zcmXw3%aYq55WMp*QpvL9-92zfRSr2MRk`NmLI_K<M!*8HEq{G_(7JRQm`6`{Bei@5
+zDf{|ZAB2i(AYDb1W))17@>n-~oF<Cq!r|diVt3GS3)xF~sC%3YWG$&UO4-$I-3e{1
+zi5s`=>IPBFbRj9*rajfC`tT<7rNn5D>siHQa^-wnl%?lBxT}$6NnfRWN0)XFs*%Rc
+zuZvMm%BFxWNma1xL@qHP{$A<P1iL3<j<-IlMRDBKC!r&yuvLTiIpwHAUjUX-(Yy0#
+z5;CwPcxcfQ4a&|FQfKVeeeCE{O4wHCmiyvN{QOjI0yRDEPhu=lrPh(M_0!I2^E%#%
+zss^JnPdTCdyWkt$1*Bjr0C-)DW>}{xdv6B?XkDTByU4g30XrjsQthiGs%$JRgc)7g
+z<U2jnVxHca>O#gsyf=u~3X{)|#a_r7p34eNt0V0r`nLPQoEO_$8VcQlMh8-1j(72?
+zEF?T58O7iX#h)Xl^Q4`TMqK?etQ?#$%wm+3@B|k0!MLzJ5Th6FJOp^T3{Dh5>8pau
+zAQ3)lMS$!49dp<SxQ>1a`OM5*c~v%VkF2z5AEve%$SF2u3za@Z*mPju?Jh_7OSvml
+zL$98DZ!^agd-sNwuml?cw~RDwVZ?g?Y_?0-^6VY@kMKA&2luZt4K=a?PsbhNp2>`?
+znXo8hY3krpZp7d1-;Y1PxhtlKXhwqYY@!Z9@G)C%)RhMp&DUyDF3vbIhD47d#v6!8
+zU$(5qVEVcj={6OuSi4qaa+^*GcHQ4@-U28+n@2V-k>@uAldu!>6F{MCdA2BgTCWvA
+z^Q-Q}8i}b!I;+<r#y?;<@=grmMy@E%59hA$H0GJ{yd(2&2II6JF&5Q~@gVLqVZNt?
+SBK}7-;=v|s3(tTJMB+aIIdCTc
+
+literal 2522
+zcmZveOK%fF5QOK9#7{Aboj8vJ2P6(0K;p_N@+;0J_U^{J#&&)@P+!+hc8wymQj)3Z
+zuCD6t;qRYW+NPIOr_cH~O`p=GzH$1PKBQUN>6@n_Ez(FouTqm9^_N;d?E(+>Vt{Yb
+zT4<0DZ|7r0>mxR))b9&nPKwi}DsUjk?Yv~%=wA^GmVvm^=|taEFk2|YCRm)}l)E4<
+z-cEOlU5G^y=M$Yw(zOtL<8;&E9tH?kk|R*(PW7%7XC%&*e%tDAuzHQm=tceH&G9&0
+zr02+a+nr6iT={I2mO?F6f0g!%xl+_JZlGkZ{vvV_Z6u{O!lG>{PGq*G)PgR!HN@ip
+zcR=Q-xw1-sry6{py&<ULx{I?@o<{di$~+ggk_L@F?$q*$s8-ajIQvexGTo~(`UHmy
+zp>f!~f_t#dJo*k;caa~Jk=R%1E^s}zQAE7J^Mztg0!L*=!r*Iq3MJRdNECVkgsWN(
+zPDjG+!-Y1qSO-4$viY6khy8{oc-F=(s-mafzcp0yA(Ysv4(pe@{X7%u&BN<aXop*K
+zWwVCp&G%lmmDK+&&Fup@sNU1(4mr<+n{8-Xs1u5=9-{Xyo!?-h=-1b9dZq4QzHr4e
+zdZWAO;cQIKeLCvKCUAI{D~FkDSgY1jQ5K<&=U@_1dd#CD5oM~ckQzjB|KmHeRH_#K
+z>gl<SKBgNs@fG6X_-5exGJ_}Gw-UKNBIWKe%V)9MhA;UH&t2!HtC16Lm+Wk%{>K$2
+z=_oEe!+f{uCguNK=w76{THM$Hvu^s`tKMbKUrPbDWt9$*VH~~>BhV4sn8kZ3$vkfq
+zF*~07e%jSji_<Ces+DsRJAl1I4|+cFn7O+PovCgSJiRZ6FM}&MrEj`jDyJtCXD>tH
+zT)`>c6(dH9#{1H$o4s%CPu?TG-TP1eS|0kvu><{H;<QzCb`z6JxA;vUj?sQ~&XMdd
+z?zH0Ijzg!Rs>8UsgZ9GX22N*{$Wtp88`RzOQ=ERKFX>169!OZYD)eG^!_j*p_o3fC
+z?{$=5b7f{!3(j?bdC^p{h1uJg%Vlg1E8ZynF;1)_lWT5`?rsKdavN^MpN8L!d|3;V
+zCy_cqI5PE@(GhHH?`d-M{Mzsf)LL`75)ZZz?^+Rxo3Zzhl|hwOTgNJU()$-Z=Y18Y
+zO1(qRz?zIiv2uH9M#sDRox|>D<{<pPj=6l!s`bjSTT3y`vAsp$c2L%XPM3=R80YB0
+y`)_Us-QvwCg{#6_YBz_ht-U+wJ}kjj`iVD>d@${`I11&BI2m-lJ)jHx;{5~Y>UD7d
+
+diff --git a/templates/reports/dashboard.html b/templates/reports/dashboard.html
+index fa92e0b..9d6bd0b 100644
+--- a/templates/reports/dashboard.html
++++ b/templates/reports/dashboard.html
+@@ -67,21 +67,25 @@
+             <h6 class="mb-1">فرصت‌های باز</h6><h2 class="mb-0">{{ open_opportunities_count }}</h2>
+         </div>
+     </div>
++    {% if widgets.contracts %}
+     <div class="col-md-3">
+         <div class="card kpi-card p-3" style="background:#16a34a;">
+             <h6 class="mb-1">قراردادهای فعال</h6><h2 class="mb-0">{{ active_contracts_count }}</h2>
+         </div>
+     </div>
++    {% endif %}
+     <div class="col-md-3">
+         <div class="card kpi-card p-3" style="background:#ea580c;">
+             <h6 class="mb-1">برآوردهای در انتظار تایید</h6><h2 class="mb-0">{{ pending_estimates_count }}</h2>
+         </div>
+     </div>
++    {% if widgets.contracts %}
+     <div class="col-md-3">
+         <div class="card kpi-card p-3" style="background:#1f2937;">
+             <h6 class="mb-1">جمع قراردادهای {{ jalali_year }}</h6><h4 class="mb-0">{{ yearly_contract_total|floatformat:0 }} ریال</h4>
+         </div>
+     </div>
++    {% endif %}
+ </div>
+ {% endif %}
+ 
+@@ -128,7 +132,7 @@
+ {% endif %}
+ 
+ <div class="row g-3">
+-    {% if widgets.sales %}
++    {% if widgets.contracts %}
+     <div class="col-md-6">
+         <div class="card p-3">
+             <h6>فروش ماهیانه سال {{ jalali_year }} (ریال)</h6>
+@@ -164,7 +168,7 @@
+ {% block extra_js %}
+ <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+ <script>
+-{% if widgets.sales %}
++{% if widgets.contracts %}
+ new Chart(document.getElementById('monthlySalesChart'), {
+     type: 'bar',
+     data: {

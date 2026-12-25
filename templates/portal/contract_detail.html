@@ -4,11 +4,16 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-start">
     <h4>قرارداد شماره {{ contract.pk }}</h4>
-    {% if contract.is_confirmed_by_customer %}
-        <span class="badge text-bg-success fs-6">تایید شده توسط شما ✅</span>
-    {% else %}
-        <span class="badge text-bg-warning fs-6">در انتظار تایید شما</span>
-    {% endif %}
+    <div class="text-end">
+        {% if contract.is_confirmed_by_customer %}
+            <span class="badge text-bg-success fs-6">تایید شده توسط شما ✅</span>
+        {% else %}
+            <span class="badge text-bg-warning fs-6">در انتظار تایید شما</span>
+        {% endif %}
+        <div class="mt-2">
+            <a href="{% url 'portal:contract_pdf' contract.pk %}" class="btn btn-sm btn-outline-dark">📄 دانلود PDF رسمی</a>
+        </div>
+    </div>
 </div>
 <dl class="row mt-3">
     <dt class="col-sm-4">نوع قرارداد</dt><dd class="col-sm-8">{{ contract.get_contract_type_display }}</dd>
@@ -31,4 +36,6 @@
     </form>
 </div>
 {% endif %}
+
+{% include "partials/contract_legal_terms.html" %}
 {% endblock %}

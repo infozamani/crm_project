@@ -5,6 +5,7 @@
 """
 import logging
 
+from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
@@ -20,5 +21,6 @@ def check_low_stock(sender, instance, created, **kwargs):
     part = instance.part
     if part.is_below_minimum:
         from .tasks import notify_low_stock
-        notify_low_stock.delay(part.id)
+        # پس از commit و بدون شکستن درخواست در صورت قطع بودن Redis
+        transaction.on_commit(lambda: notify_low_stock.delay(part.id), robust=True)
         logger.info('موجودی قطعه %s کمتر از حداقل شد.', part.code)

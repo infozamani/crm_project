@@ -9,3 +9,5 @@ staticfiles/
 venv/
 *.egg-info/
 .DS_Store
+seed.py
+text.txt

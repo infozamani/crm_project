@@ -1,7 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.views import View
 from django.views.generic import ListView, DetailView
@@ -69,7 +69,10 @@ class StartConversationView(LoginRequiredMixin, View):
 
     def post(self, request):
         other_id = request.POST.get('user')
-        other = get_object_or_404(User, pk=other_id)
+        if not (other_id or '').isdigit():
+            raise Http404
+        staff = User.objects.filter(is_active=True).exclude(pk=request.user.pk).exclude(role='customer')
+        other = get_object_or_404(staff, pk=other_id)
         conversation = Conversation.objects.filter(participants=request.user).filter(participants=other).first()
         if not conversation:
             conversation = Conversation.objects.create()

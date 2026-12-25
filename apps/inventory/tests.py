@@ -71,7 +71,7 @@ class PartRequestWorkflowTests(TestCase):
         stock_before = self.part.current_stock
         client = Client()
         client.login(username='store_pr', password='pass12345')
-        resp = client.get(f'/inventory/part-requests/{pr.pk}/fulfill/')
+        resp = client.post(f'/inventory/part-requests/{pr.pk}/fulfill/')
         self.assertEqual(resp.status_code, 302)
 
         pr.refresh_from_db()
@@ -84,5 +84,5 @@ class PartRequestWorkflowTests(TestCase):
         pr = PartRequest.objects.create(part=self.part, quantity_requested=1, requested_by=self.tech_user)
         client = Client()
         client.login(username='tech_pr', password='pass12345')
-        resp = client.get(f'/inventory/part-requests/{pr.pk}/fulfill/')
+        resp = client.post(f'/inventory/part-requests/{pr.pk}/fulfill/')
         self.assertEqual(resp.status_code, 403)

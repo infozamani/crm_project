@@ -1,6 +1,7 @@
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import ListView
 
@@ -31,7 +32,11 @@ class NotificationReadRedirectView(LoginRequiredMixin, View):
 class MarkAllReadView(LoginRequiredMixin, View):
     def post(self, request):
         Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
-        return redirect(request.META.get('HTTP_REFERER', 'reports:dashboard'))
+        referer = request.META.get('HTTP_REFERER')
+        if referer and url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()},
+                                                       require_https=request.is_secure()):
+            return redirect(referer)
+        return redirect('reports:dashboard')
 
 
 class NotificationBellPartialView(LoginRequiredMixin, View):

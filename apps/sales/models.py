@@ -1,18 +1,13 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from django.conf import settings
-from django.db import models
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models, transaction
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.customers.models import Customer, SalesOpportunity
-
-
-def generate_quote_number():
-    """تولید شماره سریال خودکار پیش‌فاکتور بر اساس آخرین رکورد."""
-    last = Quote.objects.order_by('id').last()
-    next_id = (last.id + 1) if last else 1
-    return f'Q-{timezone.now().year}-{next_id:05d}'
 
 
 class Quote(models.Model):
@@ -28,9 +23,11 @@ class Quote(models.Model):
     opportunity = models.ForeignKey(SalesOpportunity, on_delete=models.CASCADE, related_name='quotes',
                                      verbose_name='فرصت فروش')
     valid_until = models.DateField(verbose_name='تاریخ اعتبار')
-    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('0'),
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2,
+        validators=[MinValueValidator(0), MaxValueValidator(100)], default=Decimal('0'),
                                             verbose_name='درصد تخفیف')
-    tax_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('9'),
+    tax_percent = models.DecimalField(max_digits=5, decimal_places=2,
+        validators=[MinValueValidator(0), MaxValueValidator(100)], default=Decimal('9'),
                                        verbose_name='درصد مالیات')
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, verbose_name='وضعیت')
     sent_at = models.DateTimeField(null=True, blank=True, verbose_name='تاریخ ارسال به مشتری')
@@ -48,9 +45,14 @@ class Quote(models.Model):
         return self.number
 
     def save(self, *args, **kwargs):
-        if not self.number:
-            self.number = generate_quote_number()
-        super().save(*args, **kwargs)
+        if self.number:
+            return super().save(*args, **kwargs)
+        # شماره از روی pk ساخته می‌شود تا دو ثبت هم‌زمان شماره تکراری نگیرند
+        with transaction.atomic():
+            self.number = f'tmp-{uuid4().hex[:24]}'
+            super().save(*args, **kwargs)
+            self.number = f'Q-{timezone.localdate().year}-{self.pk:05d}'
+            super().save(update_fields=['number'])
 
     def get_absolute_url(self):
         return reverse('sales:quote_detail', args=[self.pk])
@@ -80,7 +82,7 @@ class Quote(models.Model):
 
     @property
     def is_expired(self) -> bool:
-        return self.valid_until < timezone.now().date()
+        return self.valid_until < timezone.localdate()
 
 
 class QuoteItem(models.Model):
@@ -88,8 +90,9 @@ class QuoteItem(models.Model):
 
     quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name='items', verbose_name='پیش‌فاکتور')
     description = models.CharField(max_length=255, verbose_name='شرح')
-    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('1'), verbose_name='تعداد')
-    unit_price = models.DecimalField(max_digits=16, decimal_places=0, verbose_name='قیمت واحد (ریال)')
+    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('1'),
+                                    validators=[MinValueValidator(Decimal('0.01'))], verbose_name='تعداد')
+    unit_price = models.DecimalField(max_digits=16, decimal_places=0, validators=[MinValueValidator(0)], verbose_name='قیمت واحد (ریال)')
 
     class Meta:
         verbose_name = 'آیتم پیش‌فاکتور'
@@ -156,6 +159,12 @@ class Contract(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
+        if self.total_amount is None or self.down_payment is None or self.installments_count is None:
+            return  # خطای خود فیلدها نمایش داده می‌شود
+        if not 0 <= self.down_payment <= self.total_amount:
+            raise ValidationError('پیش‌پرداخت باید بین صفر و مبلغ کل باشد.')
+        if self.quote_id and self.customer_id and self.quote.opportunity.customer_id != self.customer_id:
+            raise ValidationError('پیش‌فاکتور انتخاب‌شده متعلق به این مشتری نیست.')
         if self.contract_type in (self.ContractType.INSTALLMENT, self.ContractType.LEASING):
             if self.installments_count <= 0:
                 raise ValidationError('برای قراردادهای اقساطی/لیزینگ باید تعداد اقساط مشخص شود.')

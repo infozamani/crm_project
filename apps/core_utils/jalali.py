@@ -6,6 +6,7 @@
 import datetime
 
 import jdatetime
+from django.utils import timezone
 
 WEEKDAY_NAMES_FA = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه']
 
@@ -15,6 +16,8 @@ def to_jalali_str(value, with_time=False):
     if value is None or value == '':
         return ''
     if isinstance(value, datetime.datetime):
+        if timezone.is_aware(value):
+            value = timezone.localtime(value)  # نمایش به وقت تهران، نه UTC
         jd = jdatetime.datetime.fromgregorian(datetime=value)
         base = jd.strftime('%Y/%m/%d')
         return f'{base} - {jd.strftime("%H:%M")}' if with_time else base

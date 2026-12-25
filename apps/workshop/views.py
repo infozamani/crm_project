@@ -4,18 +4,21 @@ from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMix
 from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 from datetime import timedelta
 from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
 
+from apps.core_utils.access import is_limited_technician, technician_requests
 from apps.notifications.utils import notify_role, notify_user
 from apps.users.models import Role
 
 from .forms import (ServiceRequestForm, ServiceRequestImageFormSet, TechnicianForm,
                      TaskAssignmentForm, RepairLogForm, FieldServiceForm, CostEstimateForm)
-from .models import ServiceRequest, Technician, TaskAssignment, FieldService, CostEstimate
+from .models import ServiceRequest, Technician, TaskAssignment, RepairLog, FieldService, CostEstimate
 
 
-class ServiceRequestListView(LoginRequiredMixin, ListView):
+class ServiceRequestListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'workshop.view_servicerequest'
     model = ServiceRequest
     template_name = 'workshop/service_request_list.html'
     context_object_name = 'service_requests'
@@ -26,10 +29,8 @@ class ServiceRequestListView(LoginRequiredMixin, ListView):
         status = self.request.GET.get('status')
         q = self.request.GET.get('q')
 
-        user = self.request.user
         # تکنسین فقط درخواست‌هایی را می‌بیند که به او تخصیص داده شده است
-        if hasattr(user, 'technician_profile') and not (user.is_superuser or user.is_ceo or user.is_workshop_manager):
-            qs = qs.filter(assignments__technician=user.technician_profile).distinct()
+        qs = technician_requests(self.request.user, qs)
 
         if status:
             qs = qs.filter(status=status)
@@ -43,10 +44,14 @@ class ServiceRequestListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class ServiceRequestDetailView(LoginRequiredMixin, DetailView):
+class ServiceRequestDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
+    permission_required = 'workshop.view_servicerequest'
     model = ServiceRequest
     template_name = 'workshop/service_request_detail.html'
     context_object_name = 'service_request'
+
+    def get_queryset(self):
+        return technician_requests(self.request.user, ServiceRequest.objects.all())
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -90,7 +95,8 @@ def service_request_create_or_update(request, pk=None):
     })
 
 
-class ServiceRequestDeleteView(LoginRequiredMixin, DeleteView):
+class ServiceRequestDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
+    permission_required = 'workshop.delete_servicerequest'
     model = ServiceRequest
     template_name = 'workshop/service_request_confirm_delete.html'
     success_url = '/workshop/'
@@ -108,7 +114,7 @@ class TaskAssignmentCreateView(LoginRequiredMixin, PermissionRequiredMixin, Crea
     permission_required = 'workshop.add_taskassignment'
 
     def form_valid(self, form):
-        form.instance.service_request_id = self.kwargs['service_request_pk']
+        form.instance.service_request = get_object_or_404(ServiceRequest, pk=self.kwargs['service_request_pk'])
         response = super().form_valid(form)
         notify_user(
             self.object.technician.user,
@@ -122,19 +128,18 @@ class TaskAssignmentCreateView(LoginRequiredMixin, PermissionRequiredMixin, Crea
         return self.object.service_request.get_absolute_url()
 
 
-class RepairLogCreateView(LoginRequiredMixin, CreateView):
+class RepairLogCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
     """ثبت گزارش روزانه تعمیر توسط تکنسین."""
-    model = None
+    permission_required = 'workshop.add_repairlog'
+    model = RepairLog
     form_class = RepairLogForm
     template_name = 'workshop/repair_log_form.html'
 
-    def dispatch(self, request, *args, **kwargs):
-        from .models import RepairLog
-        self.model = RepairLog
-        return super().dispatch(request, *args, **kwargs)
-
     def form_valid(self, form):
-        form.instance.assignment_id = self.kwargs['assignment_pk']
+        assignments = TaskAssignment.objects.all()
+        if is_limited_technician(self.request.user):
+            assignments = assignments.filter(technician__user=self.request.user)
+        form.instance.assignment = get_object_or_404(assignments, pk=self.kwargs['assignment_pk'])
         messages.success(self.request, 'گزارش تعمیر ثبت شد.')
         return super().form_valid(form)
 
@@ -142,13 +147,15 @@ class RepairLogCreateView(LoginRequiredMixin, CreateView):
         return self.object.assignment.service_request.get_absolute_url()
 
 
-class TechnicianListView(LoginRequiredMixin, ListView):
+class TechnicianListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'workshop.view_technician'
     model = Technician
     template_name = 'workshop/technician_list.html'
     context_object_name = 'technicians'
 
 
-class TechnicianCreateView(LoginRequiredMixin, CreateView):
+class TechnicianCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+    permission_required = 'workshop.add_technician'
     model = Technician
     form_class = TechnicianForm
     template_name = 'workshop/technician_form.html'
@@ -159,17 +166,22 @@ class TechnicianCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class FieldServiceListView(LoginRequiredMixin, ListView):
+class FieldServiceListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'workshop.view_fieldservice'
     model = FieldService
     template_name = 'workshop/field_service_list.html'
     context_object_name = 'field_services'
     paginate_by = 20
 
     def get_queryset(self):
-        return super().get_queryset().select_related('service_request', 'technician')
+        qs = super().get_queryset().select_related('service_request', 'technician__user')
+        if is_limited_technician(self.request.user):
+            qs = qs.filter(technician__user=self.request.user)
+        return qs
 
 
-class FieldServiceCreateView(LoginRequiredMixin, CreateView):
+class FieldServiceCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+    permission_required = 'workshop.add_fieldservice'
     model = FieldService
     form_class = FieldServiceForm
     template_name = 'workshop/field_service_form.html'
@@ -180,7 +192,8 @@ class FieldServiceCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class FieldServiceUpdateView(LoginRequiredMixin, UpdateView):
+class FieldServiceUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
+    permission_required = 'workshop.change_fieldservice'
     model = FieldService
     form_class = FieldServiceForm
     template_name = 'workshop/field_service_form.html'
@@ -203,11 +216,16 @@ class CostEstimateCreateView(LoginRequiredMixin, PermissionRequiredMixin, Create
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx['service_request'] = get_object_or_404(ServiceRequest, pk=self.kwargs['service_request_pk'])
+        ctx['service_request'] = self.get_service_request()
         return ctx
 
+    def get_service_request(self):
+        return get_object_or_404(
+            technician_requests(self.request.user, ServiceRequest.objects.all()),
+            pk=self.kwargs['service_request_pk'])
+
     def form_valid(self, form):
-        form.instance.service_request_id = self.kwargs['service_request_pk']
+        form.instance.service_request = self.get_service_request()
         form.instance.created_by = self.request.user
         response = super().form_valid(form)
         notify_role(
@@ -236,13 +254,18 @@ class CostEstimateListView(LoginRequiredMixin, PermissionRequiredMixin, ListView
         )
 
 
-class CostEstimateDetailView(LoginRequiredMixin, DetailView):
+class CostEstimateDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
+    permission_required = 'workshop.view_costestimate'
     model = CostEstimate
     template_name = 'workshop/cost_estimate_detail.html'
     context_object_name = 'estimate'
 
+    def get_queryset(self):
+        return technician_requests(self.request.user, CostEstimate.objects.all(), 'service_request__')
+
 
 @login_required
+@require_POST
 @permission_required('workshop.change_costestimate', raise_exception=True)
 @transaction.atomic
 def approve_cost_estimate(request, pk):
@@ -254,7 +277,7 @@ def approve_cost_estimate(request, pk):
     from apps.customers.models import SalesOpportunity
     from apps.sales.models import Quote, QuoteItem
 
-    estimate = get_object_or_404(CostEstimate, pk=pk, status=CostEstimate.Status.SUBMITTED)
+    estimate = get_object_or_404(CostEstimate.objects.select_for_update(), pk=pk, status=CostEstimate.Status.SUBMITTED)
     service_request = estimate.service_request
 
     opportunity = SalesOpportunity.objects.create(
@@ -290,9 +313,11 @@ def approve_cost_estimate(request, pk):
 
 
 @login_required
+@require_POST
 @permission_required('workshop.change_costestimate', raise_exception=True)
+@transaction.atomic
 def reject_cost_estimate(request, pk):
-    estimate = get_object_or_404(CostEstimate, pk=pk, status=CostEstimate.Status.SUBMITTED)
+    estimate = get_object_or_404(CostEstimate.objects.select_for_update(), pk=pk, status=CostEstimate.Status.SUBMITTED)
     estimate.status = CostEstimate.Status.REJECTED
     estimate.reviewed_by = request.user
     estimate.reviewed_at = timezone.now()

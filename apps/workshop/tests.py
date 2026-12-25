@@ -59,7 +59,7 @@ class CostEstimateWorkflowTests(TestCase):
         )
         client = Client()
         client.login(username='mgr_test', password='pass12345')
-        resp = client.get(f'/workshop/estimates/{estimate.pk}/approve/')
+        resp = client.post(f'/workshop/estimates/{estimate.pk}/approve/')
         self.assertEqual(resp.status_code, 302)
 
         estimate.refresh_from_db()
@@ -79,7 +79,7 @@ class CostEstimateWorkflowTests(TestCase):
         )
         client = Client()
         client.login(username='tech_test', password='pass12345')
-        resp = client.get(f'/workshop/estimates/{estimate.pk}/approve/')
+        resp = client.post(f'/workshop/estimates/{estimate.pk}/approve/')
         self.assertEqual(resp.status_code, 403)
 
 

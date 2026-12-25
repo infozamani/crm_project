@@ -14,8 +14,10 @@ urlpatterns = [
     path('quotes/', views.PortalQuoteListView.as_view(), name='quote_list'),
     path('quotes/<int:pk>/', views.PortalQuoteDetailView.as_view(), name='quote_detail'),
     path('quotes/<int:pk>/respond/', views.PortalQuoteRespondView.as_view(), name='quote_respond'),
+    path('quotes/<int:pk>/pdf/', views.PortalQuoteListView.as_view(), name='quote_pdf'),
 
     path('contracts/', views.PortalContractListView.as_view(), name='contract_list'),
     path('contracts/<int:pk>/', views.PortalContractDetailView.as_view(), name='contract_detail'),
     path('contracts/<int:pk>/confirm/', views.PortalContractConfirmView.as_view(), name='contract_confirm'),
+    path('contracts/<int:pk>/pdf/', views.PortalContractListView.as_view(), name='contract_pdf'),
 ]

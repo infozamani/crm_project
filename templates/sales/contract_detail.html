@@ -10,7 +10,10 @@
             <span class="badge text-bg-warning">⚠️ هنوز توسط مشتری تایید نشده</span>
         {% endif %}
     </div>
-    <a href="{% url 'sales:contract_update' contract.pk %}" class="btn btn-outline-secondary">ویرایش</a>
+    <div>
+        <a href="{% url 'sales:contract_update' contract.pk %}" class="btn btn-outline-secondary">ویرایش</a>
+        <a href="{% url 'sales:contract_pdf' contract.pk %}" class="btn btn-outline-dark">📄 دانلود PDF رسمی</a>
+    </div>
 </div>
 {% if not contract.is_confirmed_by_customer %}
 <div class="alert alert-warning mt-3">
@@ -50,4 +53,6 @@
         </li>
     {% empty %}<li class="list-group-item text-muted">مرحله‌ای ثبت نشده است.</li>{% endfor %}
 </ul>
+
+{% include "partials/contract_legal_terms.html" %}
 {% endblock %}

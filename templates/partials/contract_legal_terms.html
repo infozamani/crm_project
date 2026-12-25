@@ -1,0 +1,92 @@
+{% load jalali_tags %}
+<div class="legal-terms-box">
+    <h6 class="legal-terms-title">متن قرارداد فروش/خدمات ماشین‌آلات راهسازی</h6>
+    <p class="legal-terms-meta">
+        شماره قرارداد: <strong>{{ contract.pk }}</strong> &nbsp;|&nbsp;
+        تاریخ تنظیم: <strong>{{ contract.signed_date|jalali }}</strong>
+        {% if contract.quote %} &nbsp;|&nbsp; مرجع پیش‌فاکتور: <strong>{{ contract.quote.number }}</strong>{% endif %}
+    </p>
+
+    <p class="legal-article"><strong>ماده ۱ — طرفین قرارداد:</strong>
+        این قرارداد فی‌مابین شرکت (فروشنده)
+        {% if contract.created_by %}به نمایندگی «{{ contract.created_by }}»{% endif %}
+        از یک‌سو، و «{{ contract.customer.name }}» به شماره ملی/اقتصادی
+        {{ contract.customer.national_or_economic_id }}، به شماره تماس {{ contract.customer.phone_number }}
+        {% if contract.customer.address %}و نشانی {{ contract.customer.address }}{% endif %}
+        (خریدار) از سوی دیگر، منعقد می‌گردد.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۲ — موضوع قرارداد:</strong>
+        ارائه کالا/خدمات موضوع
+        {% if contract.quote %}«{{ contract.quote.opportunity.title }}»{% else %}توافق‌شده فی‌مابین طرفین{% endif %}
+        طبق مشخصات فنی و اقلام مندرج در پیش‌فاکتور مرجع (در صورت وجود) که جزء لاینفک این قرارداد محسوب می‌شود.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۳ — مبلغ قرارداد و نحوه پرداخت:</strong>
+        مبلغ کل قرارداد <strong>{{ contract.total_amount|floatformat:0 }} ریال</strong> است که به‌صورت
+        «{{ contract.get_contract_type_display }}» پرداخت می‌شود.
+        مبلغ پیش‌پرداخت <strong>{{ contract.down_payment|floatformat:0 }} ریال</strong> در تاریخ امضای این قرارداد
+        دریافت می‌گردد.
+        {% if contract.installments_count %}
+            مابقی مبلغ (<strong>{{ contract.remaining_amount|floatformat:0 }} ریال</strong>) طی
+            <strong>{{ contract.installments_count }}</strong> قسط، هر قسط به مبلغ
+            <strong>{{ contract.installment_amount|floatformat:0 }} ریال</strong>، طبق چک‌های تحویلی تسویه خواهد شد.
+        {% endif %}
+    </p>
+
+    <p class="legal-article"><strong>ماده ۴ — زمان‌بندی تحویل:</strong>
+        تحویل کالا/تکمیل خدمات، طبق مراحل مندرج در جدول «مراحل تحویل» این قرارداد (در صورت درج) و در غیر این
+        صورت، طبق توافق کتبی/شفاهی بعدی طرفین صورت می‌گیرد.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۵ — تعهدات فروشنده:</strong>
+        ارائه کالا/خدمات مطابق مشخصات فنی توافق‌شده؛ ارائه گارانتی طبق سیاست‌های رسمی شرکت برای قطعات
+        تعویض‌شده؛ اطلاع‌رسانی شفاف روند کار به خریدار (از طریق پرتال مشتری یا تماس مستقیم).
+    </p>
+
+    <p class="legal-article"><strong>ماده ۶ — تعهدات خریدار:</strong>
+        پرداخت به‌موقع مبالغ طبق زمان‌بندی مندرج در ماده ۳؛ فراهم‌آوردن دسترسی لازم به دستگاه/محل برای انجام
+        بازدید، تعمیر یا تحویل.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۷ — فسخ قرارداد:</strong>
+        هر یک از طرفین در صورت تخلف طرف مقابل از تعهدات مندرج در این قرارداد، پس از اعلام کتبی/ثبت‌شده در
+        سامانه و انقضای مهلت ده (۱۰) روز کاری برای رفع نقص، حق فسخ یک‌طرفه قرارداد را خواهد داشت.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۸ — حل اختلاف:</strong>
+        در صورت بروز هرگونه اختلاف در تفسیر یا اجرای این قرارداد، طرفین ابتدا از طریق مذاکره مستقیم، و در
+        صورت عدم حصول توافق، از طریق مراجع قضایی صالح اقدام خواهند نمود.
+    </p>
+
+    <p class="legal-article"><strong>ماده ۹ — فورس ماژور:</strong>
+        در صورت بروز حوادث خارج از اراده و کنترل طرفین (فورس ماژور) که انجام تعهدات را غیرممکن یا
+        غیرمنطقی سازد، اجرای تعهدات مربوطه تا رفع مانع به تعویق می‌افتد و هیچ‌یک از طرفین مسئول خسارات
+        ناشی از آن نخواهد بود.
+    </p>
+
+    <p class="legal-article">
+        این قرارداد در تاریخ <strong>{{ contract.signed_date|jalali }}</strong> در دو نسخه با اعتبار واحد
+        تنظیم و به تایید طرفین رسید.
+        {% if contract.is_confirmed_by_customer %}
+            (تایید الکترونیکی خریدار از طریق پرتال مشتری در تاریخ {{ contract.confirmed_at|jalali_dt }} ثبت شده است.)
+        {% endif %}
+    </p>
+
+    <div class="legal-signatures">
+        <div class="legal-signature-box">
+            <span>امضای فروشنده</span>
+            <div class="legal-signature-line"></div>
+        </div>
+        <div class="legal-signature-box">
+            <span>امضای خریدار</span>
+            <div class="legal-signature-line"></div>
+        </div>
+    </div>
+
+    <p class="legal-terms-disclaimer">
+        این متن یک قالب عمومی برای تسهیل تنظیم اسناد تجاری است و جایگزین مشاوره حقوقی تخصصی نیست؛
+        توصیه می‌شود پیش از استناد رسمی یا در دعاوی حقوقی، متن نهایی توسط کارشناس حقوقی شرکت بررسی
+        و در صورت نیاز، بر اساس نوع معامله تکمیل/ویرایش شود.
+    </p>
+</div>

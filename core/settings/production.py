@@ -2,6 +2,9 @@ from .base import *  # noqa
 
 DEBUG = False
 
+# در پروداکشن کلید پیش‌فرض مجاز نیست؛ نبودن SECRET_KEY باید خطا بدهد
+SECRET_KEY = env('SECRET_KEY')  # noqa: F405
+
 SECURE_SSL_REDIRECT = True
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True

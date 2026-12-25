@@ -1,23 +1,28 @@
 import csv
 
 from django.contrib import messages
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, permission_required
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.db import transaction
 from django.db.models import Sum, Q
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
+from django.views.decorators.http import require_POST
 from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView, FormView, View
 
+from apps.core_utils.access import is_limited_technician
+from apps.core_utils.export import safe_cell
 from apps.notifications.utils import notify_role, notify_user
 from apps.users.models import Role
+from apps.workshop.models import TaskAssignment
 
 from .forms import PartForm, InventoryTransactionForm, TurnoverReportFilterForm, PartRequestForm
 from .models import Part, InventoryTransaction, PartRequest
 
 
-class PartListView(LoginRequiredMixin, ListView):
+class PartListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'inventory.view_part'
     model = Part
     template_name = 'inventory/part_list.html'
     context_object_name = 'parts'
@@ -36,7 +41,8 @@ class PartListView(LoginRequiredMixin, ListView):
         return qs
 
 
-class PartDetailView(LoginRequiredMixin, DetailView):
+class PartDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
+    permission_required = 'inventory.view_part'
     model = Part
     template_name = 'inventory/part_detail.html'
     context_object_name = 'part'
@@ -75,7 +81,8 @@ class PartDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView):
         return super().form_valid(form)
 
 
-class TransactionListView(LoginRequiredMixin, ListView):
+class TransactionListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'inventory.view_inventorytransaction'
     model = InventoryTransaction
     template_name = 'inventory/transaction_list.html'
     context_object_name = 'transactions'
@@ -118,8 +125,9 @@ class TransactionCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateV
         return response
 
 
-class TurnoverReportView(LoginRequiredMixin, FormView):
+class TurnoverReportView(LoginRequiredMixin, PermissionRequiredMixin, FormView):
     """گزارش گردش کالا در بازه زمانی دلخواه."""
+    permission_required = 'inventory.view_inventorytransaction'
     template_name = 'inventory/turnover_report.html'
     form_class = TurnoverReportFilterForm
 
@@ -153,16 +161,19 @@ class TurnoverReportView(LoginRequiredMixin, FormView):
     def export_csv(self, request):
         form = self.form_class(request.GET or None)
         context = self.get_report_context(form)
-        response = HttpResponse(content_type='text/csv')
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response.write('\ufeff')  # برای نمایش درست فارسی در Excel
         response['Content-Disposition'] = 'attachment; filename="turnover_report.csv"'
         writer = csv.writer(response)
         writer.writerow(['قطعه', 'کد', 'مجموع ورود', 'مجموع خروج', 'خالص گردش'])
         for row in context['summary']:
-            writer.writerow([row['part__name'], row['part__code'], row['total_in'] or 0,
+            writer.writerow([safe_cell(row['part__name']), safe_cell(row['part__code']), row['total_in'] or 0,
                               row['total_out'] or 0, row['net_change']])
         return response
 
 
+@login_required
+@permission_required('inventory.view_inventorytransaction', raise_exception=True)
 def turnover_report_csv(request):
     view = TurnoverReportView()
     return view.export_csv(request)
@@ -190,7 +201,12 @@ class PartRequestCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateV
         form.instance.requested_by = self.request.user
         task_assignment_pk = self.request.POST.get('task_assignment') or self.request.GET.get('task_assignment')
         if task_assignment_pk:
-            form.instance.task_assignment_id = task_assignment_pk
+            assignments = TaskAssignment.objects.all()
+            if is_limited_technician(self.request.user):
+                assignments = assignments.filter(technician__user=self.request.user)
+            if not task_assignment_pk.isdigit():
+                raise Http404
+            form.instance.task_assignment = get_object_or_404(assignments, pk=task_assignment_pk)
         response = super().form_valid(form)
         notify_role(
             Role.STOREKEEPER,
@@ -227,6 +243,7 @@ class PartRequestListView(LoginRequiredMixin, PermissionRequiredMixin, ListView)
 
 
 @login_required
+@require_POST
 @transaction.atomic
 def fulfill_part_request(request, pk):
     """
@@ -236,7 +253,13 @@ def fulfill_part_request(request, pk):
     if not request.user.has_perm('inventory.change_partrequest'):
         from django.core.exceptions import PermissionDenied
         raise PermissionDenied
-    part_request = get_object_or_404(PartRequest, pk=pk, status=PartRequest.Status.PENDING)
+    part_request = get_object_or_404(PartRequest.objects.select_for_update(), pk=pk, status=PartRequest.Status.PENDING)
+
+    # قفل روی قطعه تا دو خروج هم‌زمان موجودی را منفی نکنند
+    part = Part.objects.select_for_update().get(pk=part_request.part_id)
+    if part_request.quantity_requested > part.current_stock:
+        messages.error(request, f'موجودی کافی نیست (موجودی فعلی: {part.current_stock}).')
+        return redirect('inventory:part_request_list')
 
     txn = InventoryTransaction.objects.create(
         part=part_request.part,
@@ -256,11 +279,13 @@ def fulfill_part_request(request, pk):
 
 
 @login_required
+@require_POST
+@transaction.atomic
 def reject_part_request(request, pk):
     if not request.user.has_perm('inventory.change_partrequest'):
         from django.core.exceptions import PermissionDenied
         raise PermissionDenied
-    part_request = get_object_or_404(PartRequest, pk=pk, status=PartRequest.Status.PENDING)
+    part_request = get_object_or_404(PartRequest.objects.select_for_update(), pk=pk, status=PartRequest.Status.PENDING)
     part_request.status = PartRequest.Status.REJECTED
     part_request.save()
     notify_user(part_request.requested_by,

@@ -1,0 +1,207 @@
+<!-- templates/sales/contract_pdf.html -->
+<!DOCTYPE html>
+{% load jalali_tags %}
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <title>قرارداد شماره {{ contract.pk }}</title>
+    <style>
+        /* استفاده از مسیر مطلق فونت */
+        @font-face {
+            font-family: 'Vazirmatn';
+            src: url('{{ STATIC_URL }}fonts/Vazirmatn-Regular.ttf');
+        }
+        @font-face {
+            font-family: 'Vazirmatn';
+            font-weight: bold;
+            src: url('{{ STATIC_URL }}fonts/Vazirmatn-Bold.ttf');
+        }
+        body {
+            font-family: 'Vazirmatn', 'Vazir', Tahoma, sans-serif;
+            font-size: 11pt;
+            line-height: 1.6;
+            direction: rtl;
+            color: #1f2937;
+        }
+        .header {
+            text-align: center;
+            font-size: 18pt;
+            font-weight: bold;
+            color: #15532d;
+            margin-bottom: 20px;
+            border-bottom: 3px solid #15532d;
+            padding-bottom: 10px;
+        }
+        .sub-header {
+            text-align: center;
+            font-size: 10pt;
+            color: #666;
+            margin-bottom: 20px;
+        }
+        .info-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 15px 0;
+        }
+        .info-table td {
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: right;
+        }
+        .info-table .label {
+            background-color: #f5f5f5;
+            font-weight: bold;
+            width: 30%;
+        }
+        .info-table .value {
+            width: 70%;
+        }
+        .article {
+            margin-bottom: 12px;
+            padding: 5px 10px;
+            border-right: 3px solid #15532d;
+        }
+        .article-title {
+            font-weight: bold;
+            color: #15532d;
+            font-size: 12pt;
+            display: block;
+            margin-bottom: 4px;
+        }
+        .article-content {
+            padding-right: 10px;
+        }
+        .signature-table {
+            width: 100%;
+            margin-top: 30px;
+            border-collapse: collapse;
+        }
+        .signature-table td {
+            border: none;
+            text-align: center;
+            padding-top: 30px;
+            width: 50%;
+        }
+        .signature-line {
+            border-top: 1px solid #666;
+            width: 80%;
+            margin: 0 auto;
+            padding-top: 4px;
+        }
+        .signature-label {
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+        .footer {
+            text-align: center;
+            font-size: 8pt;
+            color: #999;
+            margin-top: 30px;
+            border-top: 1px solid #ddd;
+            padding-top: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        قرارداد شماره {{ contract.pk }}
+    </div>
+    
+    <div class="sub-header">
+        تاریخ تنظیم: {{ contract.signed_date|jalali }}
+    </div>
+
+    <table class="info-table">
+        <tr>
+            <td class="label">مشتری:</td>
+            <td class="value">{{ contract.customer }}</td>
+        </tr>
+        <tr>
+            <td class="label">نوع قرارداد:</td>
+            <td class="value">{{ contract.get_contract_type_display }}</td>
+        </tr>
+        <tr>
+            <td class="label">تاریخ امضا:</td>
+            <td class="value">{{ contract.signed_date|jalali }}</td>
+        </tr>
+        <tr>
+            <td class="label">مبلغ کل:</td>
+            <td class="value">{{ contract.total_amount|floatformat:0 }} ریال</td>
+        </tr>
+        <tr>
+            <td class="label">پیش‌پرداخت:</td>
+            <td class="value">{{ contract.down_payment|floatformat:0 }} ریال</td>
+        </tr>
+        <tr>
+            <td class="label">وضعیت:</td>
+            <td class="value">{{ contract.get_status_display }}</td>
+        </tr>
+    </table>
+
+    <h2 style="text-align:center; color:#15532d; border-bottom:1px solid #ddd; padding-bottom:5px;">مفاد قرارداد</h2>
+
+    <div class="article">
+        <span class="article-title">ماده ۱ — طرفین قرارداد:</span>
+        <div class="article-content">این قرارداد بین شرکت (فروشنده) و «{{ contract.customer }}» منعقد می‌گردد.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۲ — موضوع قرارداد:</span>
+        <div class="article-content">ارائه خدمات/کالاهای مورد توافق طرفین بر اساس مشخصات فنی مندرج در قرارداد.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۳ — مبلغ قرارداد:</span>
+        <div class="article-content">مبلغ کل قرارداد {{ contract.total_amount|floatformat:0 }} ریال می‌باشد که به‌صورت {{ contract.get_contract_type_display }} پرداخت می‌شود.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۴ — زمان‌بندی تحویل:</span>
+        <div class="article-content">تحویل کالا/خدمات طبق زمان‌بندی توافق‌شده بین طرفین انجام خواهد شد.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۵ — تعهدات فروشنده:</span>
+        <div class="article-content">ارائه کالا/خدمات مطابق مشخصات فنی توافق‌شده و ارائه گارانتی طبق سیاست‌های شرکت.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۶ — تعهدات خریدار:</span>
+        <div class="article-content">پرداخت به‌موقع مبالغ طبق زمان‌بندی مندرج در قرارداد.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۷ — فسخ قرارداد:</span>
+        <div class="article-content">در صورت تخلف هر یک از طرفین، طرف مقابل حق فسخ یک‌طرفه قرارداد را خواهد داشت.</div>
+    </div>
+
+    <div class="article">
+        <span class="article-title">ماده ۸ — حل اختلاف:</span>
+        <div class="article-content">در صورت بروز اختلاف، طرفین ابتدا از طریق مذاکره و در صورت عدم توافق از طریق مراجع قضایی اقدام خواهند نمود.</div>
+    </div>
+
+    <table class="signature-table">
+        <tr>
+            <td>
+                <div class="signature-label">امضا فروشنده</div>
+                <div class="signature-line">_________________</div>
+            </td>
+            <td>
+                <div class="signature-label">امضا خریدار</div>
+                <div class="signature-line">_________________</div>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="2">
+                <div class="signature-label">تاریخ</div>
+                <div class="signature-line">____/____/____</div>
+            </td>
+        </tr>
+    </table>
+
+    <div class="footer">
+        این سند به صورت الکترونیکی توسط سامانه CRM تولید شده است.<br>
+        قرارداد شماره: {{ contract.pk }}
+    </div>
+</body>
+</html>

@@ -9,7 +9,7 @@
     </div>
     {% if widgets.exports %}
     <div class="btn-group">
-        <a href="{% url 'reports:sales_report_pdf' %}" class="btn btn-outline-danger btn-sm">خروجی PDF</a>
+        {% comment %} <a href="{% url 'reports:sales_report_pdf' %}" class="btn btn-outline-danger btn-sm">خروجی PDF</a> {% endcomment %}
         <a href="{% url 'reports:sales_report_excel' %}" class="btn btn-outline-success btn-sm">خروجی Excel</a>
         <a href="{% url 'reports:sales_report_csv' %}" class="btn btn-outline-secondary btn-sm">خروجی CSV</a>
     </div>
@@ -67,21 +67,25 @@
             <h6 class="mb-1">فرصت‌های باز</h6><h2 class="mb-0">{{ open_opportunities_count }}</h2>
         </div>
     </div>
+    {% if widgets.contracts %}
     <div class="col-md-3">
         <div class="card kpi-card p-3" style="background:#16a34a;">
             <h6 class="mb-1">قراردادهای فعال</h6><h2 class="mb-0">{{ active_contracts_count }}</h2>
         </div>
     </div>
+    {% endif %}
     <div class="col-md-3">
         <div class="card kpi-card p-3" style="background:#ea580c;">
             <h6 class="mb-1">برآوردهای در انتظار تایید</h6><h2 class="mb-0">{{ pending_estimates_count }}</h2>
         </div>
     </div>
+    {% if widgets.contracts %}
     <div class="col-md-3">
         <div class="card kpi-card p-3" style="background:#1f2937;">
             <h6 class="mb-1">جمع قراردادهای {{ jalali_year }}</h6><h4 class="mb-0">{{ yearly_contract_total|floatformat:0 }} ریال</h4>
         </div>
     </div>
+    {% endif %}
 </div>
 {% endif %}
 
@@ -128,7 +132,7 @@
 {% endif %}
 
 <div class="row g-3">
-    {% if widgets.sales %}
+    {% if widgets.contracts %}
     <div class="col-md-6">
         <div class="card p-3">
             <h6>فروش ماهیانه سال {{ jalali_year }} (ریال)</h6>
@@ -164,7 +168,7 @@
 {% block extra_js %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script>
-{% if widgets.sales %}
+{% if widgets.contracts %}
 new Chart(document.getElementById('monthlySalesChart'), {
     type: 'bar',
     data: {

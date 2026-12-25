@@ -32,7 +32,7 @@ class PortalDashboardView(CustomerRequiredMixin, TemplateView):
         ).order_by('-received_at')[:5]
         ctx['recent_quotes'] = Quote.objects.filter(
             opportunity__customer=customer
-        ).order_by('-created_at')[:5]
+        ).exclude(status=Quote.Status.DRAFT).order_by('-created_at')[:5]
         ctx['active_contracts'] = Contract.objects.filter(
             customer=customer, status=Contract.Status.ACTIVE
         )
@@ -43,7 +43,7 @@ class PortalDashboardView(CustomerRequiredMixin, TemplateView):
             opportunity__customer=customer, status=Quote.Status.SENT
         )
         ctx['pending_contracts'] = Contract.objects.filter(
-            customer=customer, is_confirmed_by_customer=False
+            customer=customer, is_confirmed_by_customer=False, status=Contract.Status.ACTIVE
         )
         return ctx
 
@@ -147,7 +147,8 @@ class PortalQuoteListView(CustomerRequiredMixin, ListView):
 
     def get_queryset(self):
         customer = self.request.user.customer_record
-        return Quote.objects.filter(opportunity__customer=customer).select_related('opportunity').order_by('-created_at')
+        return Quote.objects.filter(opportunity__customer=customer).exclude(
+            status=Quote.Status.DRAFT).select_related('opportunity').order_by('-created_at')
 
 
 class PortalQuoteDetailView(CustomerRequiredMixin, DetailView):
@@ -159,17 +160,24 @@ class PortalQuoteDetailView(CustomerRequiredMixin, DetailView):
 
     def get_queryset(self):
         customer = self.request.user.customer_record
-        return Quote.objects.filter(opportunity__customer=customer)
+        return Quote.objects.filter(opportunity__customer=customer).exclude(status=Quote.Status.DRAFT)
 
 
 class PortalQuoteRespondView(CustomerRequiredMixin, View):
     """تایید یا رد پیش‌فاکتور توسط مشتری؛ در هر دو حالت به کارشناس/مدیر فروش اعلان می‌رود."""
 
+    @transaction.atomic
     def post(self, request, pk):
         quote = get_object_or_404(
-            Quote, pk=pk, opportunity__customer=request.user.customer_record, status=Quote.Status.SENT
+            Quote.objects.select_for_update(),
+            pk=pk, opportunity__customer=request.user.customer_record, status=Quote.Status.SENT
         )
         decision = request.POST.get('decision')
+        if decision not in ('approve', 'reject'):
+            return redirect(quote.get_portal_absolute_url())
+        if decision == 'approve' and quote.is_expired:
+            messages.error(request, 'اعتبار این پیش‌فاکتور تمام شده است؛ با کارشناس فروش تماس بگیرید.')
+            return redirect(quote.get_portal_absolute_url())
         quote.customer_responded_at = timezone.now()
         if decision == 'approve':
             quote.status = Quote.Status.APPROVED
@@ -217,7 +225,7 @@ class PortalContractConfirmView(CustomerRequiredMixin, View):
 
     def post(self, request, pk):
         contract = get_object_or_404(Contract, pk=pk, customer=request.user.customer_record)
-        if not contract.is_confirmed_by_customer:
+        if contract.status == Contract.Status.ACTIVE and not contract.is_confirmed_by_customer:
             contract.is_confirmed_by_customer = True
             contract.confirmed_at = timezone.now()
             contract.save(update_fields=['is_confirmed_by_customer', 'confirmed_at'])

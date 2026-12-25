@@ -77,13 +77,9 @@ TEMPLATES = [
 WSGI_APPLICATION = 'core.wsgi.application'
 
 # ---- Database ----
-# DATABASES = {
-#     'default': env.db('DATABASE_URL', default='postgres://crm_user:crm_pass@localhost:5432/crm_db')
-# }
+# بدون DATABASE_URL از SQLite استفاده می‌شود؛ در Docker/پروداکشن مقدار Postgres را بدهید.
 DATABASES = {
-   "default": {
-       "ENGINE": "django.db.backends.sqlite3",
-       "NAME": BASE_DIR / "db.sqlite3",}
+    'default': env.db('DATABASE_URL', default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}")
 }
 # ---- Custom user model ----
 AUTH_USER_MODEL = 'users.User'

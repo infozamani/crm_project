@@ -1,0 +1,70 @@
+/* استایل مشترک بخش «شرایط و ضوابط رسمی» در صفحات پیش‌فاکتور و قرارداد
+   (هم در پنل داخلی و هم در پرتال مشتری استفاده می‌شود) */
+
+.legal-terms-box {
+    background: #FBFBF9;
+    border: 1px solid #E5E7EB;
+    border-right: 4px solid #15532D;
+    border-radius: .6rem;
+    padding: 1.25rem 1.5rem;
+    margin-top: 1.5rem;
+    font-size: .88rem;
+    line-height: 1.9;
+    color: #374151;
+}
+
+.legal-terms-title {
+    font-weight: 700;
+    color: #0F2418;
+    margin-bottom: .75rem;
+    font-size: 1rem;
+}
+
+.legal-terms-meta {
+    color: #6B7280;
+    font-size: .82rem;
+    margin-bottom: 1rem;
+    padding-bottom: .6rem;
+    border-bottom: 1px dashed #E5E7EB;
+}
+
+.legal-terms-list {
+    padding-inline-start: 1.3rem;
+    margin-bottom: 1rem;
+}
+
+.legal-terms-list li {
+    margin-bottom: .5rem;
+}
+
+.legal-article {
+    margin-bottom: .9rem;
+}
+
+.legal-signatures {
+    display: flex;
+    justify-content: space-between;
+    gap: 2rem;
+    margin: 2rem 0 1.25rem;
+}
+
+.legal-signature-box {
+    flex: 1;
+    text-align: center;
+    font-size: .85rem;
+    color: #6B7280;
+}
+
+.legal-signature-line {
+    margin-top: 2.5rem;
+    border-top: 1px solid #9CA3AF;
+}
+
+.legal-terms-disclaimer {
+    font-size: .76rem;
+    color: #9CA3AF;
+    font-style: italic;
+    margin: 0;
+    padding-top: .75rem;
+    border-top: 1px dashed #E5E7EB;
+}

@@ -1,15 +1,18 @@
 import csv
 import io
+import json
 from datetime import date, timedelta
-
+from docx.oxml.ns import qn
+from apps.core_utils.jalali import to_jalali_str
 import jdatetime
-from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.db.models import Sum, Count, Avg
 from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.generic import TemplateView, View
 
+from apps.core_utils.export import safe_cell
 from apps.customers.models import SalesOpportunity
 from apps.sales.models import Contract
 from apps.workshop.models import ServiceRequest, RepairLog, CostEstimate
@@ -17,6 +20,12 @@ from apps.inventory.models import InventoryTransaction, PartRequest
 
 MONTH_LABELS_FA = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
                     'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
+
+
+def _js_json(value):
+    """JSON امن برای درج داخل تگ <script> (جلوگیری از XSS)."""
+    text = json.dumps(value, ensure_ascii=False)
+    return text.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
 
 
 def _current_jalali_year_gregorian_range():
@@ -143,12 +152,16 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             'workshop': user.has_perm('workshop.view_servicerequest'),
             'inventory': user.has_perm('inventory.view_inventorytransaction') or user.is_storekeeper,
             'my_tasks': user.is_technician,
+            'contracts': user.has_perm('sales.view_contract'),
             'exports': user.has_perm('sales.view_contract'),
         }
         ctx['widgets'] = widgets
 
         if widgets['sales']:
             ctx.update(_build_sales_widgets(user))
+            if not user.has_perm('sales.view_contract'):
+                for key in ('yearly_contract_total', 'monthly_sales_values', 'active_contracts_count'):
+                    ctx[key] = [] if key == 'monthly_sales_values' else None
         if widgets['workshop']:
             ctx.update(_build_workshop_widgets(user))
         if widgets['inventory']:
@@ -156,17 +169,17 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         if widgets['my_tasks']:
             ctx.update(_build_my_tasks_widget(user))
 
-        import json
         for key in ('monthly_sales_labels', 'monthly_sales_values', 'repair_status_labels',
                     'repair_status_values', 'top_technicians_labels', 'top_technicians_values',
                     'parts_consumption_labels', 'parts_consumption_values'):
             if key in ctx:
-                ctx[f'{key}_json'] = json.dumps(ctx[key], ensure_ascii=False)
+                ctx[f'{key}_json'] = _js_json(ctx[key])
         return ctx
 
 
-class SalesReportPdfView(LoginRequiredMixin, View):
+class SalesReportPdfView(LoginRequiredMixin, PermissionRequiredMixin, View):
     """خروجی PDF از گزارش خلاصه فروش و قراردادها با xhtml2pdf."""
+    permission_required = 'sales.view_contract'
 
     def get(self, request, *args, **kwargs):
         from xhtml2pdf import pisa
@@ -186,8 +199,9 @@ class SalesReportPdfView(LoginRequiredMixin, View):
         return response
 
 
-class SalesReportExcelView(LoginRequiredMixin, View):
+class SalesReportExcelView(LoginRequiredMixin, PermissionRequiredMixin, View):
     """خروجی Excel از گزارش خلاصه فروش و قراردادها با openpyxl."""
+    permission_required = 'sales.view_contract'
 
     def get(self, request, *args, **kwargs):
         from openpyxl import Workbook
@@ -204,7 +218,7 @@ class SalesReportExcelView(LoginRequiredMixin, View):
         contracts = Contract.objects.select_related('customer').order_by('-signed_date')
         for c in contracts:
             ws.append([
-                str(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
+                safe_cell(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
                 float(c.total_amount), float(c.down_payment), c.get_status_display(),
             ])
 
@@ -223,15 +237,53 @@ class SalesReportExcelView(LoginRequiredMixin, View):
         return response
 
 
-class SalesReportCsvView(LoginRequiredMixin, View):
+class SalesReportCsvView(LoginRequiredMixin, PermissionRequiredMixin, View):
     """خروجی CSV از گزارش خلاصه فروش و قراردادها."""
+    permission_required = 'sales.view_contract'
 
     def get(self, request, *args, **kwargs):
-        response = HttpResponse(content_type='text/csv')
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response.write('\ufeff')
         response['Content-Disposition'] = f'attachment; filename="sales_report_{date.today()}.csv"'
         writer = csv.writer(response)
         writer.writerow(['مشتری', 'نوع قرارداد', 'تاریخ امضا', 'مبلغ کل', 'پیش‌پرداخت', 'وضعیت'])
         for c in Contract.objects.select_related('customer').order_by('-signed_date'):
-            writer.writerow([str(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
+            writer.writerow([safe_cell(c.customer), c.get_contract_type_display(), c.signed_date.isoformat(),
                               c.total_amount, c.down_payment, c.get_status_display()])
+        return response
+class SalesReportWordView(LoginRequiredMixin, PermissionRequiredMixin, View):
+    """خروجی Word از گزارش فروش و قراردادها."""
+    permission_required = 'sales.view_contract'
+
+    def get(self, request, *args, **kwargs):
+        from docx import Document
+
+        doc = Document()
+        doc.add_heading('گزارش خلاصه فروش و قراردادها', level=1)
+        table = doc.add_table(rows=1, cols=6, style='Table Grid')
+        headers = ['مشتری', 'نوع قرارداد', 'تاریخ امضا', 'مبلغ کل', 'پیش‌پرداخت', 'وضعیت']
+        for cell, title in zip(table.rows[0].cells, headers):
+            cell.text = title
+        for c in Contract.objects.select_related('customer').order_by('-signed_date'):
+            values = [str(c.customer), c.get_contract_type_display(), to_jalali_str(c.signed_date),
+                      f'{c.total_amount:,.0f}', f'{c.down_payment:,.0f}', c.get_status_display()]
+            for cell, value in zip(table.add_row().cells, values):
+                cell.text = value
+
+        # راست‌چین کردن متن و ترتیب ستون‌ها
+        table._tbl.tblPr.insert(1, table._tbl.makeelement(qn('w:bidiVisual'), {}))
+        paragraphs = list(doc.paragraphs)
+        paragraphs += [p for row in table.rows for cell in row.cells for p in cell.paragraphs]
+        for p in paragraphs:
+            p._p.get_or_add_pPr().insert(0, p._p.makeelement(qn('w:bidi'), {}))
+            for run in p.runs:
+                run.font.rtl = True
+
+        buffer = io.BytesIO()
+        doc.save(buffer)
+        response = HttpResponse(
+            buffer.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        )
+        response['Content-Disposition'] = f'attachment; filename="sales_report_{date.today()}.docx"'
         return response

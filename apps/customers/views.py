@@ -1,19 +1,27 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
-from django.db.models import Q
+from django.db.models import Q, ProtectedError
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse_lazy
 from django.utils.crypto import get_random_string
 from django.views import View
 from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
 
+from apps.core_utils.access import sees_all_sales
 from apps.users.models import Role, User
 
 from .forms import CustomerForm, SalesOpportunityForm, InteractionForm
 from .models import Customer, SalesOpportunity, Interaction
 
 
-class CustomerListView(LoginRequiredMixin, ListView):
+def own_opportunities(user):
+    """کارشناس فروش فقط به فرصت‌های خودش دسترسی دارد (لیست، جزئیات، ویرایش، تعامل)."""
+    qs = SalesOpportunity.objects.all()
+    return qs if sees_all_sales(user) else qs.filter(owner=user)
+
+
+class CustomerListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'customers.view_customer'
     model = Customer
     template_name = 'customers/customer_list.html'
     context_object_name = 'customers'
@@ -34,7 +42,8 @@ class CustomerListView(LoginRequiredMixin, ListView):
         return qs
 
 
-class CustomerDetailView(LoginRequiredMixin, DetailView):
+class CustomerDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
+    permission_required = 'customers.view_customer'
     model = Customer
     template_name = 'customers/customer_detail.html'
     context_object_name = 'customer'
@@ -74,11 +83,17 @@ class CustomerDeleteView(LoginRequiredMixin, PermissionRequiredMixin, DeleteView
     permission_required = 'customers.delete_customer'
 
     def form_valid(self, form):
+        try:
+            response = super().form_valid(form)
+        except ProtectedError:
+            messages.error(self.request, 'این مشتری قرارداد یا درخواست تعمیر دارد و قابل حذف نیست.')
+            return redirect(self.object.get_absolute_url())
         messages.success(self.request, 'مشتری حذف شد.')
-        return super().form_valid(form)
+        return response
 
 
-class OpportunityListView(LoginRequiredMixin, ListView):
+class OpportunityListView(LoginRequiredMixin, PermissionRequiredMixin, ListView):
+    permission_required = 'customers.view_salesopportunity'
     model = SalesOpportunity
     template_name = 'customers/opportunity_list.html'
     context_object_name = 'opportunities'
@@ -93,7 +108,7 @@ class OpportunityListView(LoginRequiredMixin, ListView):
 
         # کارشناس فروش فقط فرصت‌های خودش را می‌بیند، مگر آنکه مدیر/مدیرعامل باشد
         user = self.request.user
-        if not (user.is_superuser or user.is_ceo or user.is_sales_manager):
+        if not sees_all_sales(user):
             qs = qs.filter(owner=user)
 
         if status:
@@ -113,10 +128,14 @@ class OpportunityListView(LoginRequiredMixin, ListView):
         return ctx
 
 
-class OpportunityDetailView(LoginRequiredMixin, DetailView):
+class OpportunityDetailView(LoginRequiredMixin, PermissionRequiredMixin, DetailView):
+    permission_required = 'customers.view_salesopportunity'
     model = SalesOpportunity
     template_name = 'customers/opportunity_detail.html'
     context_object_name = 'opportunity'
+
+    def get_queryset(self):
+        return own_opportunities(self.request.user)
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -124,10 +143,14 @@ class OpportunityDetailView(LoginRequiredMixin, DetailView):
         return ctx
 
 
-class OpportunityCreateView(LoginRequiredMixin, CreateView):
+class OpportunityCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+    permission_required = 'customers.add_salesopportunity'
     model = SalesOpportunity
     form_class = SalesOpportunityForm
     template_name = 'customers/opportunity_form.html'
+
+    def get_form_kwargs(self):
+        return {**super().get_form_kwargs(), 'user': self.request.user}
 
     def form_valid(self, form):
         if not form.instance.owner_id:
@@ -136,23 +159,32 @@ class OpportunityCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class OpportunityUpdateView(LoginRequiredMixin, UpdateView):
+class OpportunityUpdateView(LoginRequiredMixin, PermissionRequiredMixin, UpdateView):
+    permission_required = 'customers.change_salesopportunity'
     model = SalesOpportunity
     form_class = SalesOpportunityForm
     template_name = 'customers/opportunity_form.html'
+
+    def get_queryset(self):
+        return own_opportunities(self.request.user)
+
+    def get_form_kwargs(self):
+        return {**super().get_form_kwargs(), 'user': self.request.user}
 
     def form_valid(self, form):
         messages.success(self.request, 'فرصت فروش به‌روزرسانی شد.')
         return super().form_valid(form)
 
 
-class InteractionCreateView(LoginRequiredMixin, CreateView):
+class InteractionCreateView(LoginRequiredMixin, PermissionRequiredMixin, CreateView):
+    permission_required = 'customers.add_interaction'
     model = Interaction
     form_class = InteractionForm
     template_name = 'customers/interaction_form.html'
 
     def form_valid(self, form):
-        form.instance.opportunity_id = self.kwargs['opportunity_pk']
+        form.instance.opportunity = get_object_or_404(
+            own_opportunities(self.request.user), pk=self.kwargs['opportunity_pk'])
         form.instance.created_by = self.request.user
         messages.success(self.request, 'تعامل جدید ثبت شد.')
         return super().form_valid(form)
